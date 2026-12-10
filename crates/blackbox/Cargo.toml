@@ -1,0 +1,19 @@
+[package]
+name = "blackbox"
+description = "Records hardware sensors and Windows crash evidence in the background, so you can see what happened before a crash, freeze or sudden shutdown."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "blackbox"
+path = "src/main.rs"
+
+[dependencies]
+blackbox_core = { path = "../blackbox_core" }
+
+[lints]
+workspace = true

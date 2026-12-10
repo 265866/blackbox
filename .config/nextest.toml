@@ -1,0 +1,30 @@
+[profile.default]
+# A test still running after 30 s is reported as slow, and one stuck for 2 minutes is stopped.
+slow-timeout = { period = "30s", terminate-after = 4 }
+# A test in a module named `slow`, so its name starts with `slow::` or holds `::slow::`, is too slow
+# for every run. Every profile leaves it out and counts it as skipped; `--ignore-default-filter`
+# runs it.
+default-filter = "not test(/(^|::)slow::/)"
+
+# A slow test is never stopped, however long it runs; it is still reported as slow after a minute.
+[[profile.default.overrides]]
+filter = "test(/(^|::)slow::/)"
+slow-timeout = "60s"
+
+# `just test` on CI. Every failure is reported rather than stopping at the first, and the results
+# are written to target/nextest/ci/junit.xml.
+[profile.ci]
+fail-fast = false
+failure-output = "immediate-final"
+
+[profile.ci.junit]
+path = "junit.xml"
+
+# `just test-slow` on CI, as `ci` is for `just test`, with its results in
+# target/nextest/ci-slow/junit.xml, so they don't replace those of `just test`.
+[profile.ci-slow]
+fail-fast = false
+failure-output = "immediate-final"
+
+[profile.ci-slow.junit]
+path = "junit.xml"

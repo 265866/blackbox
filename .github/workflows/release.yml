@@ -1,0 +1,342 @@
+name: Release
+
+# On every push to main, release-plz either tags a release (when the push is a merged release PR)
+# or opens and updates the release PR. A tagged release is built from its tag, attested, and only
+# then published on GitHub with its archives, checksums and attestation, so a published release has
+# them. Sigstore's transparency log fails at times, so attesting tries three times. If building or
+# publishing fails anyway, re-running the failed jobs picks up from the same tag.
+#
+# A PR that GITHUB_TOKEN opens starts no pull_request_target workflow, so the release PR needs the
+# RELEASE_PLZ_TOKEN secret (see docs/maintaining.md) to get its rule-change status.
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: Tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      # release-plz releases a push that merged a pull request from a `release-plz-` branch: the
+      # release pull request, or one made by hand. A `v*` tag on this commit without a published
+      # release, such as one pushed by hand, is built and published too.
+      # Such a push first runs the checks a release adds to `just policy`, so nothing is tagged or
+      # published while they fail, even if the pull request's own run of them was skipped or the
+      # rules changed since. This follows release-plz as release-plz.toml sets it up: the default
+      # `pr_branch_prefix`, `release-plz-`, and `release_always = false`. Changing either there is
+      # a rule change that must change this step, and CI's check of the release pull request, with
+      # it.
+      #
+      # GitHub's list of the pull requests a commit belongs to can lag just after the merge, and
+      # release-plz asks it again seconds later. So the step also reads the pull request's number
+      # from the commit's subject, which ends in ` (#N)` because the repository only squash-merges
+      # with the pull request's title, as `just setup-github` sets it, and asks GitHub for that
+      # pull request. The number counts only if that pull request was merged as this very commit,
+      # since whoever merges can edit the subject to end in another's number, and not if GitHub
+      # finds no such pull request, as for an issue's number; any other failure fails the step
+      # rather than skip the check.
+      #
+      # A push it misses anyway, such as one straight to `main`, is caught after release-plz:
+      # "Check the docs as a release does, after release-plz released" runs before the build and
+      # publish jobs.
+      - name: Find whether this push releases
+        id: releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          branches=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[].head.ref')
+          number=$(git log -1 --format=%s | sed -nE 's/.* \(#([0-9]+)\)$/\1/p')
+          if [ -n "$number" ]; then
+            error=$(mktemp)
+            if pull=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number" \
+              --jq '[.head.ref, .merged, .merge_commit_sha] | @tsv' 2> "$error"); then
+              IFS=$'\t' read -r branch merged merge_sha <<< "$pull"
+            elif grep --quiet 'HTTP 404' "$error"; then
+              merged=false
+            else
+              cat "$error" >&2
+              exit 1
+            fi
+            if [ "$merged" = true ] && [ "$merge_sha" = "$GITHUB_SHA" ]; then
+              branches="$branches"$'\n'"$branch"
+            else
+              number=
+            fi
+          fi
+          if grep --quiet '^release-plz-' <<< "$branches" || [ -n "$(git tag --points-at HEAD --list 'v*')" ]; then
+            echo "releases=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        if: steps.releases.outputs.releases == 'true'
+        with:
+          tool: just@1.59.0,shellcheck@0.11.0
+
+      - name: Check the docs as a release does
+        if: steps.releases.outputs.releases == 'true'
+        run: just policy-release
+
+      # In git_only mode, release-plz@0.4.3 looks every crate up by name at the last release tag
+      # and stops on one added or renamed since. A crate missing there gets its own tag name for
+      # this run, so release-plz treats it as new; release-plz.toml can't name it before it exists.
+      - name: Write the release-plz config
+        id: config
+        run: |
+          config="$RUNNER_TEMP/release-plz.toml"
+          cp release-plz.toml "$config"
+          if tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2> /dev/null); then
+            at_tag=$(git ls-tree -r --name-only "$tag" | grep -E '(^|/)Cargo\.toml$' \
+              | while read -r manifest; do
+                  git show "$tag:$manifest" \
+                    | awk '/^\[/ { package = ($0 == "[package]") } package && /^name = "/ { print; exit }'
+                done)
+            cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[].name' \
+              | while read -r name; do
+                  if ! grep --quiet --line-regexp --fixed-strings "name = \"$name\"" <<< "$at_tag"; then
+                    if grep --quiet --line-regexp --fixed-strings "name = \"$name\"" release-plz.toml; then
+                      echo "::error::$name has an entry in release-plz.toml but isn't in $tag, so release-plz can't version it. Bump the version, update CHANGELOG.md, push the tag by hand, then re-run this workflow."
+                      exit 1
+                    fi
+                    printf '\n[[package]]\nname = "%s"\ngit_tag_name = "{{ package }}-v{{ version }}"\n' \
+                      "$name" >> "$config"
+                  fi
+                done
+          fi
+          echo "path=$config" >> "$GITHUB_OUTPUT"
+
+      - name: Release if this push merged the release PR
+        id: release-plz
+        uses: release-plz/action@66b324fd6c72d05d2a08568492ecdd62bfb8a62b # v0.5.148
+        with:
+          command: release
+          version: 0.4.3
+          config: ${{ steps.config.outputs.path }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Every workspace crate shares the tag, so take it from the main package. On a re-run after a
+      # failed build or publish, release-plz finds the tag already made and releases nothing, so a
+      # `v*` tag on this commit without a published release is picked up again.
+      - name: Read the tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASES: ${{ steps.release-plz.outputs.releases }}
+        run: |
+          tag=$(jq -r '.[] | select(.package_name == "blackbox") | .tag' <<< "${RELEASES:-[]}")
+          if [ -z "$tag" ] && [ "$(jq length <<< "${RELEASES:-[]}")" -gt 0 ]; then
+            echo "::error::release-plz released packages but not blackbox: $RELEASES"
+            exit 1
+          fi
+          if [ -z "$tag" ]; then
+            tag=$(git tag --points-at HEAD --list 'v*' | head -n 1)
+            if [ -n "$tag" ] && [ "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2> /dev/null)" = false ]; then
+              tag=
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      # The check before release-plz runs only on a push it knows releases. If release-plz released
+      # anyway, or a tag is left to publish, the check runs now, and if it fails the job fails, so
+      # no job that builds or publishes starts. release-plz has pushed the `v*` tag by then, and a
+      # re-run checks the same commit, while a later push releases nothing: release-plz skips a
+      # version whose tag exists, and "Read the tag" reads a tag only on this commit. So delete the
+      # tag, `git push origin :refs/tags/vX.Y.Z`, and merge the fix from a `release-plz-` branch,
+      # which releases that version; or merge the fix, move the tag to its commit,
+      # `git push --force origin <commit>:refs/tags/vX.Y.Z`, and re-run that commit's workflow.
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        if: steps.releases.outputs.releases != 'true' && (steps.tag.outputs.tag != '' || (steps.release-plz.outputs.releases != '' && steps.release-plz.outputs.releases != '[]'))
+        with:
+          tool: just@1.59.0,shellcheck@0.11.0
+
+      - name: Check the docs as a release does, after release-plz released
+        if: steps.releases.outputs.releases != 'true' && (steps.tag.outputs.tag != '' || (steps.release-plz.outputs.releases != '' && steps.release-plz.outputs.releases != '[]'))
+        run: just policy-release
+
+  build:
+    name: Build
+    needs: release
+    if: needs.release.outputs.tag != ''
+    permissions:
+      contents: read
+    # actionlint@1.7.12 rejects the `$/` form that zizmor's self-repository audit suggests.
+    uses: ./.github/workflows/build-release.yml # zizmor: ignore[self-repository]
+    with:
+      ref: ${{ needs.release.outputs.tag }}
+
+  publish:
+    name: Attest and publish
+    needs: [release, build]
+    runs-on: ubuntu-24.04
+    # The attest retries can wait four minutes, so the limit is 20, where a private repository,
+    # which runs no attestation, has 15.
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # The notes are the version's section of CHANGELOG.md, which release-plz wrote.
+      - name: Read the release notes
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          awk -v heading="## [${TAG#v}]" \
+            '/^## \[/ { keep = index($0, heading) == 1; next } keep' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          if [ ! -s "$RUNNER_TEMP/notes.md" ]; then
+            echo "::error::CHANGELOG.md has no section for ${TAG#v}."
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Write the checksums
+        working-directory: dist
+        run: sha256sum -- * > SHA256SUMS
+
+      # Sigstore's transparency log fails at times, so a failed attestation is tried twice more.
+      - name: Attest the archives
+        id: attest
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+
+      - name: Wait before attesting the archives again
+        if: steps.attest.outcome == 'failure'
+        run: sleep 60
+
+      - name: Attest the archives again
+        id: attest-again
+        if: steps.attest.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+
+      - name: Wait before attesting the archives a last time
+        if: steps.attest-again.outcome == 'failure'
+        run: sleep 180
+
+      - name: Attest the archives a last time
+        id: attest-last
+        if: steps.attest-again.outcome == 'failure'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+
+      # The release carries the attestation as attestation.json, so `gh attestation verify --bundle`
+      # works without signing in. gh keeps a new release a draft until its files are uploaded.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+          # A failed attempt still sets bundle-path, to a file it never wrote, so the path comes
+          # from the attempt that succeeded.
+          BUNDLE: ${{ steps.attest.outcome == 'success' && steps.attest.outputs.bundle-path || steps.attest-again.outcome == 'success' && steps.attest-again.outputs.bundle-path || steps.attest-last.outputs.bundle-path }}
+        run: |
+          cp "$BUNDLE" dist/attestation.json
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            # A draft survives only if a run was killed mid-upload; gh deletes it on a failed one.
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          else
+            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "blackbox ${TAG#v}" --notes-file "$RUNNER_TEMP/notes.md" --latest
+          fi
+
+  release-pr:
+    name: Update the release PR
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: release-pr
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: just@1.59.0
+
+      # A token without the access release-plz needs fails it with a bare 403, so this names what
+      # the token lacks, and warns in the token's last 14 days.
+      - name: Check the release token
+        env:
+          RELEASE_PLZ_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}
+        run: just check-release-token
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      # In git_only mode, release-plz@0.4.3 looks every crate up by name at the last release tag
+      # and stops on one added or renamed since. A crate missing there gets its own tag name for
+      # this run, so release-plz treats it as new; release-plz.toml can't name it before it exists.
+      - name: Write the release-plz config
+        id: config
+        run: |
+          config="$RUNNER_TEMP/release-plz.toml"
+          cp release-plz.toml "$config"
+          if tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2> /dev/null); then
+            at_tag=$(git ls-tree -r --name-only "$tag" | grep -E '(^|/)Cargo\.toml$' \
+              | while read -r manifest; do
+                  git show "$tag:$manifest" \
+                    | awk '/^\[/ { package = ($0 == "[package]") } package && /^name = "/ { print; exit }'
+                done)
+            cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[].name' \
+              | while read -r name; do
+                  if ! grep --quiet --line-regexp --fixed-strings "name = \"$name\"" <<< "$at_tag"; then
+                    if grep --quiet --line-regexp --fixed-strings "name = \"$name\"" release-plz.toml; then
+                      echo "::error::$name has an entry in release-plz.toml but isn't in $tag, so release-plz can't version it. Bump the version, update CHANGELOG.md, push the tag by hand, then re-run this workflow."
+                      exit 1
+                    fi
+                    printf '\n[[package]]\nname = "%s"\ngit_tag_name = "{{ package }}-v{{ version }}"\n' \
+                      "$name" >> "$config"
+                  fi
+                done
+          fi
+          echo "path=$config" >> "$GITHUB_OUTPUT"
+
+      - uses: release-plz/action@66b324fd6c72d05d2a08568492ecdd62bfb8a62b # v0.5.148
+        with:
+          command: release-pr
+          version: 0.4.3
+          config: ${{ steps.config.outputs.path }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}

@@ -1,0 +1,47 @@
+# A test in a module named `slow` is too slow for every run, so `just test` skips it. Every Monday,
+# and when started by hand, this runs CI with the slow tests too, when a Rust file declares such a
+# module. CI runs inside this workflow's run, so a failure fails this run, and GitHub notifies
+# whoever last changed the schedule. GitHub turns off a scheduled workflow after 60 days without
+# activity in a public repository; on its own here, the schedule takes only these runs with it.
+name: Slow tests
+
+on:
+  schedule:
+    - cron: "37 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  find:
+    name: Find the slow tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      found: ${{ steps.find.outputs.found }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Find a module named slow
+        id: find
+        run: |
+          if git grep --quiet --extended-regexp '(^|[^[:alnum:]_])mod[[:space:]]+slow([^[:alnum:]_]|$)' -- '*.rs'; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No Rust file declares a module named slow, so there is no slow test to run."
+          fi
+
+  ci:
+    name: CI
+    needs: find
+    if: needs.find.outputs.found == 'true'
+    permissions:
+      contents: read
+    # actionlint@1.7.12 rejects the `$/` form that zizmor's self-repository audit suggests.
+    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
+    with:
+      slow: true

@@ -1,0 +1,27 @@
+# Copier writes this file. `uvx copier update` reads it to update the project from trellis.
+_commit: v0.23.0
+_src_path: https://github.com/265866/trellis.git
+architectures:
+- x86_64
+author: '265866'
+build: {}
+description: Records hardware sensors and Windows crash evidence in the background,
+    so you can see what happened before a crash, freeze or sudden shutdown.
+github_owner: '265866'
+interface: cli
+kind: binary
+license: MIT OR Apache-2.0
+other_interfaces:
+- service
+platforms:
+- windows
+project_name: blackbox
+release: {}
+topics:
+- rust
+- windows
+- crash-analysis
+- hardware-monitoring
+- diagnostics
+visibility: public
+web_ui: false
