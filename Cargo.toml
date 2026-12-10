@@ -65,6 +65,8 @@ publish = false
 [workspace.dependencies]
 thiserror = "2.0.21"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+windows-service = "0.8.1"
+windows-sys = "0.61.2"
 
 # docs/style.md explains how these lints map to the Google Rust Style Guide.
 [workspace.lints.rust]
