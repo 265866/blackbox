@@ -1,14 +1,53 @@
 //! Tests for the command line of `blackbox`.
 
-use std::process::{Command, Output};
+use std::io::{BufRead as _, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::{env, fs, process, thread};
 
 /// Runs the built `blackbox` with `arguments`.
 fn run(arguments: &[&str]) -> Output {
     let binary = env!("CARGO_BIN_EXE_blackbox");
     Command::new(binary)
         .args(arguments)
+        .env_remove("BLACKBOX_DATA_DIR")
         .output()
         .expect("the binary should start")
+}
+
+/// Runs `blackbox --data-dir <dir>` with `arguments`.
+fn run_in(dir: &Path, arguments: &[&str]) -> Output {
+    let dir = dir.to_str().expect("the temporary directory is UTF-8");
+    let mut all = vec!["--data-dir", dir];
+    all.extend_from_slice(arguments);
+    run(&all)
+}
+
+/// A directory of its own for one test under the system's temporary directory, removed when
+/// the test passes.
+struct ScratchDir(PathBuf);
+
+impl ScratchDir {
+    fn new(test: &str) -> Self {
+        let dir = env::temp_dir().join(format!("blackbox-{test}-{}", process::id()));
+        if dir.exists() {
+            fs::remove_dir_all(&dir).expect("an old scratch directory should be removable");
+        }
+        fs::create_dir_all(&dir).expect("the scratch directory should be creatable");
+        Self(dir)
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        if !thread::panicking() {
+            fs::remove_dir_all(&self.0).expect("the scratch directory should be removable");
+        }
+    }
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
 #[test]
@@ -34,4 +73,82 @@ fn an_unknown_argument_fails() {
         Some(2),
         "an argument the program doesn't know should fail: {output:?}"
     );
+}
+
+#[test]
+fn a_timed_run_stops_cleanly_and_its_samples_read_back() {
+    let scratch = ScratchDir::new("timed-run");
+    let recorded = run_in(&scratch.0, &["run", "--duration", "2"]);
+    assert!(
+        recorded.status.success(),
+        "the run should succeed: {recorded:?}"
+    );
+
+    let status = run_in(&scratch.0, &["status"]);
+    assert!(status.status.success(), "status should succeed: {status:?}");
+    let report = stdout(&status);
+    assert!(
+        report.contains("Recorder:       stopped cleanly at"),
+        "{report}"
+    );
+    assert!(report.contains("  sampler.interval"), "{report}");
+
+    let tail = run_in(
+        &scratch.0,
+        &["tail", "--seconds", "1", "--channel", "sampler.interval"],
+    );
+    assert!(tail.status.success(), "tail should succeed: {tail:?}");
+    let table = stdout(&tail);
+    let lines: Vec<&str> = table.lines().collect();
+    assert!(lines[0].starts_with("time"), "{table}");
+    assert!(lines[0].ends_with("sampler.interval"), "{table}");
+    assert!(
+        lines.len() >= 2 + 8,
+        "a second of samples every 100 ms, after two header lines: {table}"
+    );
+}
+
+#[test]
+fn a_killed_recorder_reads_as_an_unclean_stop() {
+    let scratch = ScratchDir::new("killed-run");
+    let dir = scratch
+        .0
+        .to_str()
+        .expect("the temporary directory is UTF-8");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_blackbox"))
+        .args(["--data-dir", dir, "run"])
+        .env_remove("BLACKBOX_DATA_DIR")
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the binary should start");
+    let stderr = child.stderr.take().expect("stderr is piped");
+    let started = BufReader::new(stderr)
+        .lines()
+        .map_while(Result::ok)
+        .any(|line| line.contains("recording started"));
+    assert!(started, "the recorder should log its start");
+    child.kill().expect("the recorder should be killable");
+    child.wait().expect("the killed recorder should be reaped");
+
+    let status = run_in(&scratch.0, &["status"]);
+    assert!(status.status.success(), "status should succeed: {status:?}");
+    let report = stdout(&status);
+    assert!(
+        report.contains("Recorder:       stopped without a clean shutdown (session 1)"),
+        "{report}"
+    );
+}
+
+#[test]
+fn status_without_a_ring_says_how_to_start_one() {
+    let scratch = ScratchDir::new("no-ring");
+    let status = run_in(&scratch.0, &["status"]);
+    assert_eq!(
+        status.status.code(),
+        Some(1),
+        "no ring is an error: {status:?}"
+    );
+    let message = String::from_utf8_lossy(&status.stderr);
+    assert!(message.contains("there is no ring at"), "{message}");
+    assert!(message.contains("blackbox run"), "{message}");
 }
