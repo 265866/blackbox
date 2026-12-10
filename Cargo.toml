@@ -44,8 +44,14 @@ readme_sections = ["Quick start", "Documentation", "License"]
 # crates, is a rule change.
 [workspace.metadata.policy.internal_dependencies]
 blackbox_core = []
+# All of the unsafe code: the Win32 calls, the sensor sources and the ring file. It implements the
+# traits `blackbox_core` defines, so it depends on the logic, never the reverse.
+blackbox_win = [
+    "blackbox_core",
+]
 blackbox = [
     "blackbox_core",
+    "blackbox_win",
 ]
 
 [workspace.package]

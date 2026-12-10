@@ -17,7 +17,8 @@ need admin rights on the repository or the release token, so `just ci` leaves th
 | Path | Holds |
 | --- | --- |
 | `crates/blackbox` | The program: `main.rs` starts it and wires the parts together. No logic that a test would want to call. `blackbox --version` prints the version line and exits 0. `tests/command_line.rs` runs the built binary and checks it. |
-| `crates/blackbox_core` | The logic. A crate of its own keeps the binary's command-line and runtime dependencies out of it, lets `just docs` check the doc comments of both crates, and gives `internal_dependencies` its first edge: the binary depends on the logic, never the reverse. |
+| `crates/blackbox_core` | The logic. A crate of its own keeps the binary's command-line and runtime dependencies out of it, lets `just docs` check the doc comments of both crates, and gives `internal_dependencies` its first edge: the binary depends on the logic, never the reverse. It makes no Windows calls, so its tests run against stand-ins it defines: the ring format, writer and recovery over an in-memory block device, the sampling schedule, and the reports. |
+| `crates/blackbox_win` | Every Win32 and FFI call, and the only crate `dylint.toml` allows unsafe code in: the sensor sources (PDH, D3DKMT, NVML loaded at run time, the NVMe health log), the unbuffered write-through ring file, the timers, Ctrl+C, elevation and the service dispatcher. It implements the traits `blackbox_core` defines and holds no decisions of its own. Each unsafe item carries an `expect` of `unsafe_code` with its reason, and each block a `SAFETY:` comment. |
 
 A build with `#![windows_subsystem = "windows"]`, as a Windows GUI app has, gets no console, so on
 Windows its `--version` prints only into a pipe or a file, such as
