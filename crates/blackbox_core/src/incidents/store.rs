@@ -910,22 +910,26 @@ fn link(transaction: &Transaction<'_>, incident: i64, event: i64) -> rusqlite::R
     Ok(())
 }
 
-/// The start of every boot the store holds a Kernel-General 12 event for, oldest first: its
-/// `StartTime`, or the event's time when that doesn't read.
+/// The start of the boot a Kernel-General 12 event's row, its time and XML, tells of: its
+/// `StartTime`, or the event's time when that doesn't read or is later.
+fn boot_start(row: &Row<'_>) -> rusqlite::Result<UtcMicros> {
+    let logged = UtcMicros::from_micros(row.get(0)?);
+    let xml: String = row.get(1)?;
+    let started = EventRecord::from_xml(&xml, EventMessage::Unavailable(String::new()))
+        .ok()
+        .and_then(|record| record.field("StartTime").and_then(UtcMicros::parse_utc))
+        .filter(|&started| started <= logged);
+    Ok(started.unwrap_or(logged))
+}
+
+/// The start of every boot the store holds a Kernel-General 12 event for, oldest first, as
+/// [`boot_start`] reads it.
 fn boot_starts(connection: &Connection) -> rusqlite::Result<Vec<UtcMicros>> {
     let mut statement = connection.prepare(
         "SELECT time_us, xml FROM events WHERE kind = 'kernel_started' ORDER BY time_us",
     )?;
     let rows: Result<Vec<UtcMicros>, rusqlite::Error> = statement
-        .query_map([], |row| {
-            let logged = UtcMicros::from_micros(row.get(0)?);
-            let xml: String = row.get(1)?;
-            let started = EventRecord::from_xml(&xml, EventMessage::Unavailable(String::new()))
-                .ok()
-                .and_then(|record| record.field("StartTime").and_then(UtcMicros::parse_utc))
-                .filter(|&started| started <= logged);
-            Ok(started.unwrap_or(logged))
-        })
+        .query_map([], boot_start)
         .and_then(Iterator::collect);
     let mut boots = rows?;
     boots.sort_unstable();
