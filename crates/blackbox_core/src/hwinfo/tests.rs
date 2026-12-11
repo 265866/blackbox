@@ -127,6 +127,28 @@ fn explicit_voltage_regulator_and_utf8_units_work_across_display_settings() {
 }
 
 #[test]
+fn a_shortened_or_normalized_display_key_cannot_hide_a_sensor_change() {
+    let prefix = "Long controller description shared across two devices in a group";
+    let make = |group: &str, label: &str| {
+        snapshot(&[sensor(7, 1, group)], &[row(0, 3, 2, label, b"V", 1.25)])
+    };
+    let original = make(prefix, "Rail + input");
+    let reader = Hwinfo::discover(&original, now()).unwrap();
+    assert_eq!(reader.channels().len(), 1);
+    for replacement in [
+        make(&format!("{prefix} B"), "Rail + input"),
+        make(prefix, "Rail - input"),
+    ] {
+        let mut values = [Some(1.25)];
+        assert_eq!(
+            reader.sample(&replacement, now(), &mut values),
+            Err(HwinfoError::Missing)
+        );
+        assert_eq!(values, [None]);
+    }
+}
+
+#[test]
 fn reordered_tables_and_missing_or_replaced_channels_cannot_swap_fans() {
     let first = sensor(0x80, 0, "USB fan controller");
     let second = sensor(0x80, 1, "USB fan controller");

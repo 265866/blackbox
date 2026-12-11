@@ -73,7 +73,11 @@ fn main() -> ExitCode {
         Invocation::Incidents { data_dir, since } => {
             incident_reading::incidents(data_dir, since, terminal)
         }
-        Invocation::Show { data_dir, id } => incident_reading::show(data_dir, id, terminal),
+        Invocation::Show {
+            data_dir,
+            id,
+            columns,
+        } => incident_reading::show(data_dir, id, columns, terminal),
         Invocation::Doctor { data_dir, action } => doctoring::doctor(data_dir, action, terminal),
         Invocation::Analyze { data_dir, dump } => analyzing::analyze(data_dir, &dump, terminal),
         Invocation::Tail {

@@ -8,7 +8,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
-use crate::lpc_monitor::LpcRequest;
+use crate::lpc_monitor::{ConfigurationPort, LpcRequest};
 use crate::win_error::WinError;
 
 /// The `PawnIO` device, through the global root, as `LibreHardwareMonitor's` `PawnIo.cs` opens it.
@@ -91,11 +91,6 @@ impl PawnioModule {
         self.execute(&input, function.name(), 8)
     }
 
-    pub(crate) fn lpc(&self, request: &LpcRequest) -> Result<u16, WinError> {
-        let result = self.execute(request.bytes(), request.name(), request.output_bytes())?;
-        u16::try_from(result).map_err(|_| WinError::from_code(request.name(), 13))
-    }
-
     fn execute(&self, input: &[u8], name: &'static str, expected: u32) -> Result<u64, WinError> {
         let mut output = [0_u8; 8];
         let returned = self.control(
@@ -168,6 +163,13 @@ impl PawnioModule {
             return Err(WinError::last(call));
         }
         Ok(returned)
+    }
+}
+
+impl ConfigurationPort for PawnioModule {
+    fn lpc(&self, request: &LpcRequest) -> Result<u16, WinError> {
+        let result = self.execute(request.bytes(), request.name(), request.output_bytes())?;
+        u16::try_from(result).map_err(|_| WinError::from_code(request.name(), 13))
     }
 }
 

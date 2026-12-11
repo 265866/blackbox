@@ -6,7 +6,7 @@ use crate::incidents::incident::{Incident, IncidentDetail};
 use crate::incidents::incident_class::IncidentClass;
 use crate::incidents::span::Span;
 use crate::sample::SampleFrame;
-use crate::tail_table::{TailOptions, TailTable};
+use crate::tail_table::{TailColumns, TailOptions, TailTable};
 use crate::time_zone::TimeZone;
 use crate::utc_micros::UtcMicros;
 
@@ -33,6 +33,8 @@ pub struct IncidentReport<'detail> {
     pub detail: &'detail IncidentDetail,
     /// The clock to show times on.
     pub zone: &'detail dyn TimeZone,
+    /// Which channels to show from the incident's archived samples.
+    pub sample_options: &'detail TailOptions,
 }
 
 impl Display for IncidentList<'_> {
@@ -60,7 +62,7 @@ impl Display for IncidentReport<'_> {
 }
 
 impl IncidentReport<'_> {
-    /// Displays all incident samples in groups that fit the requested number of columns.
+    /// Groups the selected channels to fit the requested number of columns.
     #[must_use]
     pub fn with_width(self, columns: usize) -> impl Display {
         fmt::from_fn(move |f| self.write(f, columns))
@@ -233,6 +235,14 @@ impl IncidentReport<'_> {
                 "Samples: none; the recorder's ring didn't hold the minutes before it."
             );
         };
+        if detail.catalog.is_none()
+            && matches!(self.sample_options.columns, TailColumns::Matching(_))
+        {
+            return writeln!(
+                f,
+                "No channel names were saved. Use --all to show channels by ID."
+            );
+        }
         let from: UtcMicros = newest.sample.utc.minus(SHOWN_SAMPLES);
         let mut shown: Vec<SampleFrame> = Vec::new();
         let mut next_row = newest.sample.utc;
@@ -248,16 +258,24 @@ impl IncidentReport<'_> {
         shown.reverse();
         writeln!(
             f,
-            "The last {} s before it, one sample a second ({} samples at 100 ms copied in all):",
+            "The last {} s before it, one sample a second ({} {} at 100 ms copied in all):",
             SHOWN_SAMPLES.as_secs(),
-            detail.frames.len()
+            detail.frames.len(),
+            if detail.frames.len() == 1 {
+                "sample"
+            } else {
+                "samples"
+            }
         )?;
         let table = TailTable::new(
             &shown,
             detail.catalog.as_ref(),
-            &TailOptions::default(),
+            self.sample_options,
             self.zone,
         );
+        if table.channel_count() == 0 {
+            return writeln!(f, "No channels match this selection.");
+        }
         write!(f, "{}", table.with_width(columns))
     }
 }

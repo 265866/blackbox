@@ -12,6 +12,7 @@ use crate::dumps::{
     ArchiveSource, DumpAnalysis, HASHED_START,
 };
 use crate::incidents::{CapturedEvent, IncidentReport, Store, StoreAccess};
+use crate::tail_table::TailOptions;
 use crate::utc_micros::{UtcMicros, UtcOffset};
 
 /// A fresh directory for one test, removed first if an earlier run left it.
@@ -312,6 +313,7 @@ fn a_report_event_links_its_dump_and_report_folder_to_the_incident() {
     let shown = IncidentReport {
         detail: &detail,
         zone: &UtcOffset::UTC,
+        sample_options: &TailOptions::default(),
     }
     .to_string();
     assert!(

@@ -27,7 +27,7 @@ const MAX_BYTES: usize = 4 * 1024 * 1024;
 /// The board channels discovered when the recorder opened the source.
 #[derive(Debug)]
 pub struct Hwinfo {
-    ids: Vec<ReadingId>,
+    originals: Vec<Original>,
     channels: Vec<Channel>,
 }
 
@@ -59,8 +59,17 @@ struct ReadingId {
     reading: u32,
 }
 
-struct Reading {
+#[derive(Debug)]
+struct Original {
     id: ReadingId,
+    group: Vec<u8>,
+    label: Vec<u8>,
+}
+
+struct Reading<'snapshot> {
+    id: ReadingId,
+    group: &'snapshot [u8],
+    label: &'snapshot [u8],
     key: String,
     unit: Unit,
     value: f64,
@@ -84,10 +93,14 @@ impl Hwinfo {
     /// Returns an error for an inactive, stale, malformed or ambiguous snapshot.
     pub fn discover(bytes: &[u8], now: SystemTime) -> Result<Self, HwinfoError> {
         let readings = readings(bytes, now)?;
-        let mut ids = Vec::with_capacity(readings.len());
+        let mut originals = Vec::with_capacity(readings.len());
         let mut channels = Vec::with_capacity(readings.len());
         for (id, reading) in readings {
-            ids.push(id);
+            originals.push(Original {
+                id,
+                group: reading.group.to_vec(),
+                label: reading.label.to_vec(),
+            });
             channels.push(Channel::new(
                 &reading.key,
                 reading.unit,
@@ -95,7 +108,10 @@ impl Hwinfo {
                 Prominence::Detail,
             ));
         }
-        Ok(Self { ids, channels })
+        Ok(Self {
+            originals,
+            channels,
+        })
     }
 
     /// The channels in the order [`Self::sample`] fills them.
@@ -118,10 +134,14 @@ impl Hwinfo {
     ) -> Result<(), HwinfoError> {
         let current = readings(bytes, now)?;
         let mut any = false;
-        for ((id, channel), slot) in self.ids.iter().zip(&self.channels).zip(values) {
+        for ((original, channel), slot) in self.originals.iter().zip(&self.channels).zip(values) {
             *slot = current
-                .get(id)
-                .filter(|reading| reading.key == channel.key)
+                .get(&original.id)
+                .filter(|reading| {
+                    reading.group == original.group
+                        && reading.label == original.label
+                        && reading.unit == channel.unit
+                })
                 .map(|reading| reading.value);
             any |= slot.is_some();
         }
@@ -226,7 +246,10 @@ impl Table {
     }
 }
 
-fn readings(bytes: &[u8], now: SystemTime) -> Result<BTreeMap<ReadingId, Reading>, HwinfoError> {
+fn readings(
+    bytes: &[u8],
+    now: SystemTime,
+) -> Result<BTreeMap<ReadingId, Reading<'_>>, HwinfoError> {
     let layout = Layout::parse(bytes)?;
     layout.check_time(bytes, now)?;
     let sensors = bytes.get(layout.sensors.bytes).ok_or(HwinfoError::Layout)?;
@@ -246,7 +269,12 @@ fn readings(bytes: &[u8], now: SystemTime) -> Result<BTreeMap<ReadingId, Reading
 
 /// Both versions keep the original English names and current value at the same offsets.
 /// Version 2 appends a UTF-8 unit, so the degree sign survives non-Western code pages.
-fn reading(row: &[u8], sensors: &[u8], stride: usize, version: u32) -> Option<Reading> {
+fn reading<'snapshot>(
+    row: &'snapshot [u8],
+    sensors: &'snapshot [u8],
+    stride: usize,
+    version: u32,
+) -> Option<Reading<'snapshot>> {
     let kind = word(row)?;
     let unit_text = if version == 2 && row[444] != 0 {
         text(&row[444..460])?
@@ -288,6 +316,8 @@ fn reading(row: &[u8], sensors: &[u8], stride: usize, version: u32) -> Option<Re
     );
     Some(Reading {
         id,
+        group: text(&sensor[8..136])?,
+        label: text(&row[12..140])?,
         key,
         unit,
         value,

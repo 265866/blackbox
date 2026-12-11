@@ -20,6 +20,7 @@ use crate::incidents::{
 use crate::mono_nanos::MonoNanos;
 use crate::ring::{Catalog, SessionEnd};
 use crate::sample::{Sample, SampleFrame, SampleReading};
+use crate::tail_table::TailOptions;
 use crate::unit::Unit;
 use crate::utc_micros::{UtcMicros, UtcOffset};
 
@@ -1488,6 +1489,7 @@ fn the_report_shows_a_minute_of_samples_one_row_a_second() {
     let text = IncidentReport {
         detail: &detail,
         zone: &UtcOffset::UTC,
+        sample_options: &TailOptions::default(),
     }
     .to_string();
     assert!(text.starts_with("Incident #1: hardware error\n"), "{text}");

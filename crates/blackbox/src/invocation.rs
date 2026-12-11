@@ -83,7 +83,11 @@ pub(crate) enum Invocation {
         since: Option<Duration>,
     },
     /// Show one incident in full.
-    Show { data_dir: Option<PathBuf>, id: i64 },
+    Show {
+        data_dir: Option<PathBuf>,
+        id: i64,
+        columns: TailColumns,
+    },
     /// Check whether a crash will leave evidence, and fix the dump settings.
     Doctor {
         data_dir: Option<PathBuf>,
@@ -152,6 +156,7 @@ impl Invocation {
             Some(("show", show)) => Self::Show {
                 data_dir,
                 id: show.get_one::<i64>("id").copied().unwrap_or(0),
+                columns: sample_columns(show),
             },
             Some(("doctor", doctor)) => Self::Doctor {
                 data_dir,
@@ -167,7 +172,7 @@ impl Invocation {
             Some(("tail", tail)) => Self::Tail {
                 data_dir,
                 seconds: tail.get_one::<u64>("seconds").copied().unwrap_or(5),
-                columns: tail_columns(tail),
+                columns: sample_columns(tail),
                 ages: if tail.get_flag("ages") {
                     AgeDisplay::Show
                 } else {
@@ -213,14 +218,29 @@ fn doctor_action(doctor: &ArgMatches) -> DoctorAction {
     }
 }
 
-fn tail_columns(tail: &ArgMatches) -> TailColumns {
-    if tail.get_flag("all") {
+fn sample_columns(matches: &ArgMatches) -> TailColumns {
+    if matches.get_flag("all") {
         return TailColumns::All;
     }
-    match tail.get_many::<String>("channel") {
+    match matches.get_many::<String>("channel") {
         Some(patterns) => TailColumns::Matching(patterns.cloned().collect()),
         None => TailColumns::Summary,
     }
+}
+
+fn channel_args() -> [Arg; 2] {
+    [
+        Arg::new("channel")
+            .long("channel")
+            .value_name("TEXT")
+            .action(ArgAction::Append)
+            .conflicts_with("all")
+            .help("Show channels whose key contains TEXT. Repeat for more matches"),
+        Arg::new("all")
+            .long("all")
+            .action(ArgAction::SetTrue)
+            .help("Show every channel"),
+    ]
 }
 
 fn tail_command() -> Command {
@@ -239,20 +259,7 @@ fn tail_command() -> Command {
                 .default_value("5")
                 .help("How far back from the newest sample to print"),
         )
-        .arg(
-            Arg::new("channel")
-                .long("channel")
-                .value_name("TEXT")
-                .action(ArgAction::Append)
-                .conflicts_with("all")
-                .help("Show the channels whose name contains TEXT; repeat for more"),
-        )
-        .arg(
-            Arg::new("all")
-                .long("all")
-                .action(ArgAction::SetTrue)
-                .help("Show every channel"),
-        )
+        .args(channel_args())
         .arg(
             Arg::new("ages")
                 .long("ages")
@@ -422,6 +429,12 @@ fn show_command() -> Command {
                 .required(true)
                 .value_parser(RangedI64ValueParser::<i64>::new().range(1..))
                 .help("The incident's number, as `blackbox incidents` lists it"),
+        )
+        .args(channel_args())
+        .after_help(
+            "The sample table shows summary channels by default.
+  blackbox show 12 --channel board.
+  blackbox show 12 --all",
         )
 }
 
@@ -595,11 +608,16 @@ mod tests {
             Invocation::Show {
                 data_dir: None,
                 id: 12,
+                columns: TailColumns::Summary,
             },
             "incident 12"
         );
         assert!(parse(&["show"]).is_err(), "show needs a number");
         assert!(parse(&["show", "0"]).is_err(), "incidents count from 1");
+        assert!(
+            parse(&["show", "12", "--all", "--channel", "board."]).is_err(),
+            "show accepts either all channels or a selection"
+        );
     }
 
     #[test]

@@ -24,9 +24,9 @@ incident database as it runs, classifies how each Windows session ended, groups 
 Windows survived, and keeps a system snapshot per recorder session and the samples before each
 incident. It checks whether a crash will leave a dump (`doctor`), copies the dumps and kernel error
 reports Windows keeps into an archive of its own, and runs the debugger's analysis on each dump.
-With the PawnIO driver installed it also records CPU temperatures, Intel limit reasons and core
-voltages. The ETW buffer that lands in crash dumps and the motherboard sensor chip through PawnIO
-come later.
+With PawnIO installed it also records CPU temperatures, Intel limit reasons, core voltages
+and supported motherboard sensors. It can also read board data shared by HWiNFO.
+The ETW buffer that lands in crash dumps is still planned.
 
 ## Architecture
 

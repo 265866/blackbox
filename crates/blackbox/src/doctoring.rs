@@ -187,6 +187,7 @@ fn checks(
             out,
             "blackbox doctor --probe",
             "Check motherboard sensors now",
+            data_dir,
         )?;
     }
     writeln!(out)

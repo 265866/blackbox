@@ -157,6 +157,10 @@ whole log, so the history from before you installed it is there too.
    one row a second, from the 5 minutes of samples copied when it was found. A program's crash
    or hang gets no samples.
 
+   Run `blackbox show 55 --channel board.` to see the motherboard readings saved with
+   the incident, even after the ring has overwritten the original samples. Repeat
+   `--channel` to match more names, or use `--all` for every archived channel.
+
    An incident from before the recorder ran has no snapshot and no samples; the event log is all
    there is for it.
 
@@ -334,7 +338,7 @@ read it.
 | `blackbox tail [--seconds N] [--channel TEXT]... [--all] [--ages]` | Prints the samples of the last `N` seconds before the newest, 5 by default, one row each. |
 | `blackbox decode [--since DAYS] [--json]` | Decodes the WHEA errors, bug checks and unexpected restarts in the System log, oldest first, each with a search fingerprint. Without `--since` it reads the whole log. |
 | `blackbox incidents [--since DAYS]` | Lists the incidents the recorder found, oldest first: each one's time, class, count, summary and search fingerprint. Without `--since` it lists all of them. |
-| `blackbox show ID` | Prints one incident in full: why it got its class, its events, the system snapshot and what changed since the incident before, and the samples of the minute before it. |
+| `blackbox show ID [--channel TEXT]... [--all]` | Prints the incident, evidence, system changes and samples for the last minute. Choose channels as in `tail`. |
 | `blackbox doctor [--all]` | Checks whether a crash or freeze will leave evidence. Add `--all` for explanations and manual fixes. |
 | `blackbox doctor --probe` | Reads live motherboard sensors once without starting a recording or changing settings. |
 | `blackbox doctor --fix [--crash-key] [--yes]` or `blackbox doctor --undo` | Applies the recommended dump settings or restores the previous values. Both need an elevated prompt. |

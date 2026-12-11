@@ -60,7 +60,11 @@ impl LpcRequest {
     }
 }
 
-fn select(module: &PawnioModule, port: u16, value: u8) -> Result<(), WinError> {
+pub(crate) trait ConfigurationPort {
+    fn lpc(&self, request: &LpcRequest) -> Result<u16, WinError>;
+}
+
+fn select(module: &impl ConfigurationPort, port: u16, value: u8) -> Result<(), WinError> {
     module.lpc(&LpcRequest::new(
         "ioctl_pio_outb",
         [port, u16::from(value)],
@@ -74,7 +78,7 @@ fn input(module: &PawnioModule, port: u16) -> Result<u8, WinError> {
     u8::try_from(value).map_err(|_| WinError::from_code("ioctl_pio_inb", 13))
 }
 
-fn config_word(module: &PawnioModule, index: u16) -> Result<u16, WinError> {
+fn config_word(module: &impl ConfigurationPort, index: u16) -> Result<u16, WinError> {
     module.lpc(&LpcRequest::new("ioctl_superio_inw", [index], 8))
 }
 
@@ -87,7 +91,7 @@ fn select_device(module: &PawnioModule, device: u16) -> Result<(), WinError> {
     Ok(())
 }
 
-fn identify(module: &PawnioModule, port: u16) -> Result<Option<u16>, WinError> {
+fn identify(module: &impl ConfigurationPort, port: u16) -> Result<Option<u16>, WinError> {
     select(module, port, 0x87)?;
     select(module, port, 0x87)?;
     let id = config_word(module, 0x20);
@@ -103,17 +107,22 @@ fn identify(module: &PawnioModule, port: u16) -> Result<Option<u16>, WinError> {
     for byte in [0x87, 1, 0x55, if port == 0x2e { 0x55 } else { 0xaa }] {
         select(module, port, byte)?;
     }
-    let id = config_word(module, 0x20);
-    if let Ok(id) = id
-        && Chip::identify(id).is_some_and(|chip| chip.family() == Family::Ite)
-    {
+    let id = config_word(module, 0x20)?;
+    if matches!(id, 0 | 0xffff) {
+        return Ok(None);
+    }
+    if Chip::identify(id).is_some_and(|chip| chip.family() == Family::Ite) {
         return Ok(Some(id));
     }
     exit_configuration(module, port, Family::Ite)?;
-    id.map(|_| None)
+    Ok(None)
 }
 
-fn exit_configuration(module: &PawnioModule, port: u16, family: Family) -> Result<(), WinError> {
+fn exit_configuration(
+    module: &impl ConfigurationPort,
+    port: u16,
+    family: Family,
+) -> Result<(), WinError> {
     match family {
         Family::Nuvoton => select(module, port, 0xaa),
         Family::Ite if port == 0x2e => {
@@ -262,7 +271,27 @@ fn banked_read(
 
 #[cfg(test)]
 mod tests {
-    use super::LpcRequest;
+    use super::{ConfigurationPort, LpcRequest};
+    use crate::win_error::WinError;
+
+    struct EmptyPort(u16);
+
+    impl ConfigurationPort for EmptyPort {
+        fn lpc(&self, request: &LpcRequest) -> Result<u16, WinError> {
+            match request.name() {
+                "ioctl_superio_inw" => Ok(self.0),
+                "ioctl_pio_outb" if request.bytes()[32..34] == [0x2e, 0] => Ok(0),
+                other => panic!("unexpected operation on an unresponsive slot: {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_slot_without_a_chip_id_never_receives_a_data_write() {
+        for id in [0, 0xffff] {
+            assert_eq!(super::identify(&EmptyPort(id), 0x2e).unwrap(), None);
+        }
+    }
 
     #[test]
     fn a_failed_read_restores_the_nuvoton_bank_but_a_floating_bus_gets_no_writes() {

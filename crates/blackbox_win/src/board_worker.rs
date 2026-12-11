@@ -72,6 +72,9 @@ pub fn run_board_worker() -> io::Result<()> {
                 values.resize(values.len() + sensors.channels().len(), None);
             }
         }
+        if values.iter().all(Option::is_none) {
+            return Err("the motherboard monitors returned no readings".to_owned());
+        }
         Ok(values)
     })
 }
