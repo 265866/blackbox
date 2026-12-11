@@ -79,7 +79,14 @@ impl Display for IncidentReport<'_> {
 impl IncidentReport<'_> {
     fn when(&self, f: &mut Formatter<'_>, incident: &Incident) -> fmt::Result {
         if incident.class.ends_session() {
-            writeln!(f, "Last alive:   {}", incident.first.local_in(self.zone))?;
+            if incident.gap.is_some() {
+                writeln!(f, "Last alive:   {}", incident.first.local_in(self.zone))?;
+            } else {
+                writeln!(
+                    f,
+                    "Last alive:   unknown; nothing recorded when Windows stopped"
+                )?;
+            }
             if let Some(boot) = incident.boot {
                 writeln!(f, "Next boot:    {}", boot.local_in(self.zone))?;
             }
