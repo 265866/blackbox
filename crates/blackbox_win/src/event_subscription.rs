@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use blackbox_core::decode::EventMessage;
 use windows_sys::Win32::Foundation::{
-    ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, ERROR_TIMEOUT, HANDLE, WAIT_FAILED,
-    WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_OPERATION, ERROR_NO_MORE_ITEMS, ERROR_TIMEOUT, HANDLE,
+    WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::EventLog::{
     EvtCreateBookmark, EvtNext, EvtRender, EvtRenderBookmark, EvtSubscribe,
@@ -155,6 +155,9 @@ impl EventSubscription {
     /// Takes up to `max` waiting events, oldest first, or none when none are waiting. The
     /// signal is reset before reading, so an event that arrives meanwhile signals it again.
     ///
+    /// `EvtNext` reports no events waiting as `ERROR_NO_MORE_ITEMS` once, then as
+    /// `ERROR_INVALID_OPERATION` until another event arrives, which it still delivers.
+    ///
     /// # Errors
     ///
     /// Returns the error of `EvtNext`, other than that no events are waiting.
@@ -181,7 +184,10 @@ impl EventSubscription {
         };
         if read == 0 {
             let error = WinError::last("EvtNext");
-            return if matches!(error.code(), ERROR_NO_MORE_ITEMS | ERROR_TIMEOUT) {
+            return if matches!(
+                error.code(),
+                ERROR_NO_MORE_ITEMS | ERROR_INVALID_OPERATION | ERROR_TIMEOUT
+            ) {
                 Ok(Vec::new())
             } else {
                 Err(error)
@@ -320,6 +326,10 @@ mod tests {
             }
         }
         assert!(read > 0, "Windows logs Kernel-General 12 at every start");
+        assert!(
+            subscription.next_batch(16).expect("reads again").is_empty(),
+            "a drained subscription stays empty"
+        );
         let bookmark = subscription.bookmark().expect("renders");
         assert!(bookmark.contains("Channel='System'"), "{bookmark}");
         drop(subscription);
