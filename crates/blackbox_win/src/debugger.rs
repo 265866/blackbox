@@ -208,18 +208,24 @@ fn sdk() -> Option<PathBuf> {
     })
 }
 
-/// Where `cdb` really is, every link followed, when that is inside a `Program Files` folder.
-/// The service runs it as SYSTEM, and with Developer Mode on a user can register a package of
-/// their own under `WinDbg`'s name, at a folder or link they control. Only an administrator can
-/// change anything inside `Program Files`, so the resolved path, which is what runs, can't be
-/// pointed elsewhere later.
+/// Where `cdb` really is, every link followed, when that is inside a `Program Files` folder and
+/// both the file and its folder, where it loads `dbgeng.dll` from, have an owner only an
+/// administrator can set. The service runs it as SYSTEM, and with Developer Mode on a user can
+/// register a package of their own under `WinDbg`'s name, at a folder or link they control.
+/// Some installers leave their `Program Files` folders writable by every user, so the owners are
+/// checked as well. The resolved path is what runs, so a link can't be repointed later.
 fn inside_program_files(cdb: &Path) -> Option<PathBuf> {
     let real = fs::canonicalize(cdb).ok().filter(|real| real.is_file())?;
     let inside = data_dir::program_files_roots()
         .iter()
         .filter_map(|root| fs::canonicalize(root).ok())
         .any(|root| real.starts_with(root));
-    inside.then(|| {
+    let owned = real.parent().is_some_and(|folder| {
+        [real.as_path(), folder]
+            .iter()
+            .all(|path| data_dir::has_trusted_owner(path).unwrap_or(false))
+    });
+    (inside && owned).then(|| {
         real.to_str()
             .and_then(|text| text.strip_prefix(r"\\?\"))
             .filter(|text| !text.starts_with(r"UNC\"))
