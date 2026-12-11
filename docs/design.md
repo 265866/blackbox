@@ -472,9 +472,11 @@ it again: at the next start, every 30 minutes, and when a crash event arrives. A
 debugger can't read is saved as failed and not run again. `cdb.exe` is the newest x64 WinDbg package Windows records under
 `HKLM\SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\PackageRepository\Packages`,
 whose `Path` holds `amd64\cdb.exe`, else the Windows SDK's `Debuggers\x64\cdb.exe` under
-`KitsRoot10`, and only one whose file and folder SYSTEM, `TrustedInstaller` or Administrators
-own: the service runs it as SYSTEM, and with Developer Mode on a user can register a package of
-their own under WinDbg's name. blackbox installs nothing. A user-mode dump took 8 seconds on this machine with a
+`KitsRoot10`, and only when its real path, every link followed, is inside a `Program Files`
+folder; blackbox then runs that resolved path. The service runs it as SYSTEM, and with Developer
+Mode on a user can register a package of their own under WinDbg's name at a folder or link they
+control, but can't change anything inside `Program Files`. blackbox installs nothing. A user-mode
+dump took 8 seconds on this machine with a
 cold symbol cache, downloading 100 MB of symbols; kernel dumps haven't been timed, since reading
 them needs elevation. Downloading symbols tells Microsoft's symbol server the names
 and build IDs of the modules in the dump, and nothing else blackbox does goes off the machine.

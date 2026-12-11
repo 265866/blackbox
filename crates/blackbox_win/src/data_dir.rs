@@ -26,7 +26,8 @@ use windows_sys::Win32::System::WindowsProgramming::{
     FILE_RENAME_FLAG_POSIX_SEMANTICS, FILE_RENAME_FLAG_REPLACE_IF_EXISTS,
 };
 use windows_sys::Win32::UI::Shell::{
-    FOLDERID_ProgramData, FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+    FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, KF_FLAG_DEFAULT,
+    SHGetKnownFolderPath,
 };
 use windows_sys::core::{GUID, PWSTR};
 
@@ -55,6 +56,15 @@ pub fn program_data_dir() -> Result<PathBuf, DataDirError> {
 /// Returns an error when Windows can't say where `%ProgramFiles%` is.
 pub fn program_files_dir() -> Result<PathBuf, DataDirError> {
     Ok(known_folder(&FOLDERID_ProgramFiles)?.join("blackbox"))
+}
+
+/// The `Program Files` folders, 64-bit and 32-bit, which only an administrator can change.
+#[must_use]
+pub(crate) fn program_files_roots() -> Vec<PathBuf> {
+    [&FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX86]
+        .into_iter()
+        .filter_map(|id| known_folder(id).ok())
+        .collect()
 }
 
 /// The path of the known folder `id`, from the machine's settings rather than an environment
@@ -721,7 +731,7 @@ fn sid_string(sid: PSID) -> Result<String, DataDirError> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use std::ffi::{OsStr, c_void};
     use std::fs::{self, File, OpenOptions};
     use std::io::{Read as _, Write as _};
@@ -854,7 +864,7 @@ pub(crate) mod tests {
         unsafe_code,
         reason = "the token is read and the owner set by Win32 calls"
     )]
-    pub(crate) fn own(path: &Path) {
+    fn own(path: &Path) {
         let mut token = ptr::null_mut();
         // SAFETY: GetCurrentProcess has no preconditions; its pseudo-handle needs no closing.
         let process = unsafe { GetCurrentProcess() };

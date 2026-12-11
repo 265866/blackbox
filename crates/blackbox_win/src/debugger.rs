@@ -1,3 +1,4 @@
+use std::fs;
 use std::io::{self, Read};
 use std::path::{self, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -195,8 +196,7 @@ fn windbg() -> Option<PathBuf> {
     packages.sort();
     packages.into_iter().rev().find_map(|(_, name)| {
         let folder = registry::string(&format!(r"{PACKAGES_KEY}\{name}"), "Path")?;
-        let cdb = Path::new(&folder).join("amd64").join("cdb.exe");
-        installed_by_an_administrator(&cdb).then_some(cdb)
+        inside_program_files(&Path::new(&folder).join("amd64").join("cdb.exe"))
     })
 }
 
@@ -204,21 +204,27 @@ fn windbg() -> Option<PathBuf> {
 fn sdk() -> Option<PathBuf> {
     KITS_KEYS.iter().find_map(|key| {
         let root = registry::string(key, "KitsRoot10")?;
-        let cdb = Path::new(&root).join(r"Debuggers\x64\cdb.exe");
-        installed_by_an_administrator(&cdb).then_some(cdb)
+        inside_program_files(&Path::new(&root).join(r"Debuggers\x64\cdb.exe"))
     })
 }
 
-/// Whether `cdb` exists and both it and its folder, where it loads `dbgeng.dll` from, have an
-/// owner only an administrator can set. The service runs it as SYSTEM, and with Developer Mode
-/// on a user can register a package of their own under `WinDbg`'s name.
-fn installed_by_an_administrator(cdb: &Path) -> bool {
-    cdb.is_file()
-        && cdb.parent().is_some_and(|folder| {
-            [cdb, folder]
-                .iter()
-                .all(|path| data_dir::has_trusted_owner(path).unwrap_or(false))
-        })
+/// Where `cdb` really is, every link followed, when that is inside a `Program Files` folder.
+/// The service runs it as SYSTEM, and with Developer Mode on a user can register a package of
+/// their own under `WinDbg`'s name, at a folder or link they control. Only an administrator can
+/// change anything inside `Program Files`, so the resolved path, which is what runs, can't be
+/// pointed elsewhere later.
+fn inside_program_files(cdb: &Path) -> Option<PathBuf> {
+    let real = fs::canonicalize(cdb).ok().filter(|real| real.is_file())?;
+    let inside = data_dir::program_files_roots()
+        .iter()
+        .filter_map(|root| fs::canonicalize(root).ok())
+        .any(|root| real.starts_with(root));
+    inside.then(|| {
+        real.to_str()
+            .and_then(|text| text.strip_prefix(r"\\?\"))
+            .filter(|text| !text.starts_with(r"UNC\"))
+            .map_or_else(|| real.clone(), PathBuf::from)
+    })
 }
 
 #[cfg(test)]
@@ -226,21 +232,18 @@ mod tests {
     use std::path::Path;
     use std::{env, fs, process};
 
-    use crate::data_dir::tests;
-
     #[test]
-    fn a_debugger_a_user_owns_is_not_run() {
+    fn a_debugger_outside_program_files_is_not_run() {
         let folder = env::temp_dir().join(format!("blackbox-planted-cdb-{}", process::id()));
         fs::create_dir_all(&folder).expect("the folder is created");
         let cdb = folder.join("cdb.exe");
         fs::write(&cdb, b"not a debugger").expect("the file is written");
-        tests::own(&folder);
-        tests::own(&cdb);
-        let found = super::installed_by_an_administrator(&cdb);
+        let found = super::inside_program_files(&cdb);
         fs::remove_dir_all(&folder).expect("the folder is removed");
-        assert!(!found, "a cdb.exe and folder a user owns are refused");
-        assert!(
-            !super::installed_by_an_administrator(Path::new(r"C:\no such folder\cdb.exe")),
+        assert_eq!(found, None, "a cdb.exe outside Program Files is refused");
+        assert_eq!(
+            super::inside_program_files(Path::new(r"C:\no such folder\cdb.exe")),
+            None,
             "a missing cdb.exe is refused"
         );
     }
