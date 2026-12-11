@@ -194,23 +194,8 @@ fn archive_once(store: &mut Store, archive: &Path, start: &ArchiveStart, clock: 
             .collect();
         let more = problems.len().saturating_sub(NAMED_PROBLEMS);
         let paths = named.join("; ");
-        if Elevation::current().is_ok_and(|elevation| elevation == Elevation::Elevated) {
-            tracing::warn!(
-                count = problems.len(),
-                %paths,
-                more,
-                "crash evidence couldn't be read, such as a file Windows was still writing; \
-                 the next pass tries again"
-            );
-        } else {
-            tracing::warn!(
-                count = problems.len(),
-                %paths,
-                more,
-                "crash evidence couldn't be read; reading Windows' dump and error report \
-                 folders needs an elevated recorder, such as the service"
-            );
-        }
+        let warning = unreadable_warning(Elevation::current().ok());
+        tracing::warn!(count = problems.len(), %paths, more, "{warning}");
     }
     tracing::info!(
         found = scan.candidates.len(),
@@ -223,6 +208,19 @@ fn archive_once(store: &mut Store, archive: &Path, start: &ArchiveStart, clock: 
         unreadable = problems.len(),
         "crash archive pass"
     );
+}
+
+fn unreadable_warning(elevation: Option<Elevation>) -> &'static str {
+    match elevation {
+        Some(Elevation::Limited) => {
+            "crash evidence couldn't be read; reading Windows' dump and error report \
+             folders needs an elevated recorder, such as the service"
+        }
+        Some(Elevation::Elevated) | None => {
+            "crash evidence couldn't be read, such as a file Windows was still writing; \
+             the next pass tries again"
+        }
+    }
 }
 
 /// Runs the debugger on each copied dump not analyzed yet, one at a time, until the recorder
@@ -299,6 +297,15 @@ mod tests {
     use blackbox_core::UtcMicros;
     use blackbox_core::dumps::{AnalysisResult, ArchiveKind, NewArchivedFile};
     use blackbox_core::incidents::{Store, StoreAccess};
+    use blackbox_win::Elevation;
+
+    #[test]
+    fn only_a_known_limited_token_gets_the_elevation_hint() {
+        assert!(super::unreadable_warning(Some(Elevation::Limited)).contains("elevated recorder"));
+        let retry = super::unreadable_warning(Some(Elevation::Elevated));
+        assert!(retry.contains("the next pass tries again"));
+        assert_eq!(super::unreadable_warning(None), retry);
+    }
 
     #[test]
     fn a_result_that_may_go_away_isnt_saved_and_the_dump_is_offered_again() {
