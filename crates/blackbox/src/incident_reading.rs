@@ -21,7 +21,9 @@ pub(crate) fn incidents(
 
     use blackbox_core::Clock as _;
 
-    let store = open(data_dir)?;
+    let explicit = data_dir.is_some();
+    let location = DataLocation::resolve(data_dir, DataUse::Read)?;
+    let store = Store::open(&location.database(), StoreAccess::Read)?;
     let from = since.map(|since| SystemClock::start().utc().minus(since));
     let incidents = store.incidents(from)?;
     let mut out = io::stdout().lock();
@@ -58,7 +60,12 @@ pub(crate) fn incidents(
         }
         if let Some(last) = incidents.last() {
             let command = format!("blackbox show {}", last.id);
-            terminal.hint(&mut out, &command, "Inspect the latest incident")?;
+            terminal.hint(
+                &mut out,
+                &command,
+                "Inspect the latest incident",
+                explicit.then_some(location.dir()),
+            )?;
             writeln!(out)?;
         }
     } else {
@@ -73,7 +80,8 @@ pub(crate) fn show(
     id: i64,
     terminal: Option<Terminal>,
 ) -> Result<(), Box<dyn Error>> {
-    let store = open(data_dir)?;
+    let location = DataLocation::resolve(data_dir, DataUse::Read)?;
+    let store = Store::open(&location.database(), StoreAccess::Read)?;
     let detail = store
         .detail(id)?
         .ok_or_else(|| format!("there is no incident #{id}; `blackbox incidents` lists them"))?;
@@ -89,10 +97,4 @@ pub(crate) fn show(
     let columns = terminal.map_or(usize::MAX, |terminal| terminal.width - 3);
     Terminal::report(terminal, &mut out, report.with_width(columns))?;
     Ok(())
-}
-
-/// The incident database, opened to read without changing it.
-fn open(data_dir: Option<PathBuf>) -> Result<Store, Box<dyn Error>> {
-    let location = DataLocation::resolve(data_dir, DataUse::Read)?;
-    Ok(Store::open(&location.database(), StoreAccess::Read)?)
 }

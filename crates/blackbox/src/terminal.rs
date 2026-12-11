@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
 use std::{env, io};
 
@@ -10,7 +11,14 @@ use clap::error::ErrorKind;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Terminal {
     pub(crate) width: usize,
-    color: bool,
+    color: Color,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Color {
+    Plain,
+    Automatic,
+    Forced,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -70,9 +78,14 @@ impl Terminal {
         }
         let width = blackbox_win::terminal_width();
         let color = match choice {
-            Some("always") => true,
-            Some("never") => false,
-            _ => width.is_some() && env::var_os("NO_COLOR").is_none_or(|value| value.is_empty()),
+            Some("always") => Color::Forced,
+            Some("never") => Color::Plain,
+            _ if blackbox_win::terminal_color()
+                && env::var_os("NO_COLOR").is_none_or(|value| value.is_empty()) =>
+            {
+                Color::Automatic
+            }
+            _ => Color::Plain,
         };
         Some(Self {
             width: width.unwrap_or(80).max(24),
@@ -81,7 +94,7 @@ impl Terminal {
     }
 
     pub(crate) fn paint(self, tone: Tone, text: impl Display) -> String {
-        if !self.color {
+        if self.color == Color::Plain {
             return text.to_string();
         }
         let code = match tone {
@@ -105,7 +118,31 @@ impl Terminal {
         )
     }
 
-    pub(crate) fn hint(self, out: &mut impl Write, command: &str, hint: &str) -> io::Result<()> {
+    pub(crate) fn forced(self) -> bool {
+        self.color == Color::Forced
+    }
+
+    pub(crate) fn hint(
+        self,
+        out: &mut impl Write,
+        command: &str,
+        hint: &str,
+        data_dir: Option<&Path>,
+    ) -> io::Result<()> {
+        let command = if let Some(dir) = data_dir {
+            let path = dir
+                .to_string_lossy()
+                .replace('\'', "''")
+                .replace(char::is_control, " ");
+            let line = format!("{command} --data-dir '{path}'");
+            if line.chars().count() + 2 >= self.width {
+                format!("{command} --data-dir `\n    '{path}'")
+            } else {
+                line
+            }
+        } else {
+            command.to_owned()
+        };
         let fits = command.chars().count() + hint.chars().count() + 4 < self.width;
         let command = self.paint(Tone::Accent, command);
         if fits {

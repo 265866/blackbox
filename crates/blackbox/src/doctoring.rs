@@ -26,11 +26,17 @@ pub(crate) fn doctor(
 ) -> Result<(), Box<dyn Error>> {
     match action {
         DoctorAction::Check | DoctorAction::Explain => {
-            let inputs = inputs(data_dir)?;
+            let inputs = inputs(data_dir.clone())?;
             let report = DoctorReport::of(&inputs);
             let mut out = io::stdout().lock();
             if let Some(terminal) = terminal {
-                return Ok(checks(&mut out, terminal, report, action)?);
+                return Ok(checks(
+                    &mut out,
+                    terminal,
+                    report,
+                    action,
+                    data_dir.as_deref(),
+                )?);
             }
             write!(out, "{report}")?;
             writeln!(
@@ -50,6 +56,7 @@ fn checks(
     terminal: Terminal,
     mut report: DoctorReport,
     action: DoctorAction,
+    data_dir: Option<&Path>,
 ) -> io::Result<()> {
     use std::cmp::Reverse;
 
@@ -77,7 +84,7 @@ fn checks(
         let state = terminal.paint(tone(check.verdict), format_args!("{:<4}", check.verdict));
         let finding = terminal.wrap(&format!("{}: {}", check.name, check.found), 8);
         writeln!(out, "  {state}  {finding}")?;
-        if action == DoctorAction::Explain || check.verdict == Verdict::Fail {
+        if action == DoctorAction::Explain || check.verdict != Verdict::Ok {
             writeln!(out, "        {}", terminal.wrap(&check.meaning, 8))?;
         }
         if let Some(fix) = check.fix {
@@ -100,6 +107,7 @@ fn checks(
             out,
             "blackbox doctor --all",
             "Show explanations and manual fixes",
+            data_dir,
         )?;
     }
     writeln!(out)

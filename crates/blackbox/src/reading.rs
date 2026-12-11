@@ -22,6 +22,7 @@ pub(crate) fn status(
 ) -> Result<(), Box<dyn Error>> {
     use blackbox_core::Clock as _;
 
+    let explicit = data_dir.is_some();
     let location = DataLocation::resolve(data_dir, DataUse::Read)?;
     let path = location.ring();
     let snapshot = read(&location)?;
@@ -35,7 +36,12 @@ pub(crate) fn status(
     };
     let mut out = io::stdout().lock();
     if let Some(terminal) = terminal {
-        view.write(&mut out, terminal, &report)?;
+        view.write(
+            &mut out,
+            terminal,
+            &report,
+            explicit.then_some(location.dir()),
+        )?;
     } else {
         write!(out, "{report}")?;
     }
@@ -50,6 +56,7 @@ pub(crate) fn tail(
     ages: AgeDisplay,
     terminal: Option<Terminal>,
 ) -> Result<(), Box<dyn Error>> {
+    let explicit = data_dir.is_some();
     let location = DataLocation::resolve(data_dir, DataUse::Read)?;
     let snapshot = read(&location)?;
     let zone = LocalZone::current();
@@ -77,6 +84,7 @@ pub(crate) fn tail(
             &mut out,
             "blackbox status --all",
             "Find channel names for --channel",
+            explicit.then_some(location.dir()),
         )?;
         writeln!(out)?;
     } else {

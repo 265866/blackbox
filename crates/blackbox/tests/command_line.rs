@@ -157,6 +157,7 @@ fn a_timed_run_stops_cleanly_and_its_samples_read_back() {
     assert!(summary.contains("Stopped cleanly"), "{summary}");
     assert!(summary.contains("sampler interval"), "{summary}");
     assert!(summary.contains("blackbox status --all"), "{summary}");
+    assert!(summary.contains("--data-dir"), "{summary}");
     let all = screen(&run_in(&scratch.0, &["--color=always", "status", "--all"]));
     assert!(
         all.contains("sampler.interval") && all.contains("ring.commit"),
@@ -168,6 +169,7 @@ fn a_timed_run_stops_cleanly_and_its_samples_read_back() {
     ));
     assert!(missing.contains("No channels match"), "{missing}");
     assert!(missing.contains("blackbox status --all"), "{missing}");
+    assert!(missing.contains("--data-dir"), "{missing}");
 
     let tail = run_in(
         &scratch.0,
@@ -182,6 +184,40 @@ fn a_timed_run_stops_cleanly_and_its_samples_read_back() {
         lines.len() > 2,
         "samples read back after two header lines; their 100 ms pace is the recorder's unit \
          tests' to prove, since a shared CI runner may start sampling late: {table}"
+    );
+    check_damaged_catalog(&scratch.0);
+}
+
+/// The catalog starts after the two header blocks. Corrupt it only in the test ring.
+fn check_damaged_catalog(dir: &Path) {
+    use std::fs::OpenOptions;
+    use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+
+    use blackbox_core::BLOCK_SIZE;
+
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dir.join("ring.bin"))
+        .expect("open the finished test ring");
+    let offset = u64::try_from(2 * BLOCK_SIZE).expect("block offset fits in a u64");
+    file.seek(SeekFrom::Start(offset))
+        .expect("seek to the catalog");
+    let mut byte = [0];
+    file.read_exact(&mut byte).expect("read the catalog byte");
+    file.seek(SeekFrom::Start(offset))
+        .expect("return to the catalog");
+    file.write_all(&[!byte[0]])
+        .expect("alter the catalog checksum");
+    drop(file);
+    let recovery = screen(&run_in(dir, &["status", "--color=always"]));
+    assert!(
+        recovery.contains("blackbox tail --all --data-dir"),
+        "{recovery}"
+    );
+    assert!(
+        recovery.contains(&dir.to_string_lossy().replace('\'', "''")),
+        "{recovery}"
     );
 }
 
@@ -267,7 +303,7 @@ fn an_incident_with_many_sensors_repeats_the_times_for_each_group() {
         Unit, UtcMicros,
     };
 
-    let scratch = ScratchDir::new("wide-incident");
+    let scratch = ScratchDir::new("user's files");
     let mut store = Store::open(&scratch.0.join("blackbox.db"), StoreAccess::Write).expect("open");
     let last = UtcMicros::from_micros(1_000_000);
     let incidents = store
@@ -315,6 +351,11 @@ fn an_incident_with_many_sensors_repeats_the_times_for_each_group() {
         .expect("attached");
     drop(store);
     let overview = screen(&run_in(&scratch.0, &["incidents", "--color=always"]));
+    let quoted = scratch.0.to_string_lossy().replace('\'', "''");
+    assert!(
+        overview.contains("--data-dir") && overview.contains(&format!("'{quoted}'")),
+        "{overview}"
+    );
     assert!(
         overview.contains(&format!("blackbox show {id}")),
         "{overview}"

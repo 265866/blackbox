@@ -1,4 +1,5 @@
 use std::io::{self, Write};
+use std::path::Path;
 use std::time::Duration;
 
 use blackbox_core::incidents::Span;
@@ -24,14 +25,18 @@ impl StatusView {
         out: &mut impl Write,
         terminal: Terminal,
         report: &StatusReport<'_>,
+        data_dir: Option<&Path>,
     ) -> io::Result<()> {
         terminal.title(out, "Recorder")?;
         session(out, terminal, report)?;
         let snapshot = report.snapshot;
         let Some(catalog) = snapshot.catalog() else {
-            return writeln!(
+            writeln!(out, "\n  Sensor catalog missing or damaged.")?;
+            return terminal.hint(
                 out,
-                "\n  Sensor catalog missing or damaged. Try blackbox tail --all."
+                "blackbox tail --all",
+                "Read surviving samples by channel ID",
+                data_dir,
             );
         };
         let mut frames = snapshot.frames_within(Duration::from_secs(2));
@@ -52,6 +57,7 @@ impl StatusView {
                     "See all {} channels and source details",
                     catalog.channels.len()
                 ),
+                data_dir,
             )?;
         }
         writeln!(out)

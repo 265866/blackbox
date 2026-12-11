@@ -39,8 +39,8 @@ fn main() -> ExitCode {
         Ok(invocation) => invocation,
         Err(error) => return terminal::print_usage(terminal, &error),
     };
-    let diagnostics = terminal.filter(|_| {
-        (io::stderr().is_terminal() || !io::stdout().is_terminal())
+    let diagnostics = terminal.filter(|view| {
+        (io::stderr().is_terminal() || view.forced())
             && !matches!(
                 invocation,
                 Invocation::Service

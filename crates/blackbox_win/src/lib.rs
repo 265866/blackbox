@@ -99,6 +99,6 @@ pub use system_messages::SystemMessages;
 pub use system_resources::{
     free_bytes, installed_memory, kernel_pool_bytes, paging_files, system_drive,
 };
-pub use terminal_width::terminal_width;
+pub use terminal_width::{terminal_color, terminal_width};
 pub use unreadable_event::UnreadableEvent;
 pub use win_error::WinError;
