@@ -18,9 +18,10 @@ Sensor monitors show the present, and a log written the usual way waits in the W
 cache for a second or more, which a crash or power loss empties. blackbox writes each quarter
 second straight to the drive, and every block carries a checksum, so after a power loss it keeps
 everything up to the last whole write. It reads only sources that need no driver: no per-core
-temperatures, board voltages or fan headers yet. It doesn't read or keep crash dumps yet. It
-names what Windows recorded but doesn't say what caused it. It runs only on Windows on x86-64,
-stores data only on this machine, and sends nothing anywhere.
+temperatures, board voltages or fan headers yet. It analyzes dumps only with WinDbg installed. It
+names what Windows recorded but doesn't say what caused it. It runs only on Windows on x86-64 and
+stores data only on this machine. It sends nothing anywhere, except that the debugger asks
+Microsoft's symbol server for the symbols of the modules in a dump it analyzes.
 
 - **Records in the background.** The `blackbox` service starts with Windows and records into
   `%ProgramData%\blackbox`, using about half a percent of one CPU core. See
@@ -41,6 +42,13 @@ stores data only on this machine, and sends nothing anywhere.
   and unexpected restarts from the System log, decodes each record field by field, and prints a
   fingerprint to search for, such as `BSOD 0x1A MEMORY_MANAGEMENT 0x9696`. See
   [Use blackbox](docs/usage.md#decode-what-windows-recorded).
+- **Keeps and analyzes the dumps.** The service copies new small dumps, live kernel dumps and
+  kernel error reports into its own archive before Windows overwrites them, and runs the
+  debugger's `!analyze -v` on each dump for its failure bucket and faulting module. See
+  [Use blackbox](docs/usage.md#keep-and-analyze-the-dumps).
+- **Checks that a crash will leave evidence.** `blackbox doctor` checks the dump settings, page
+  file, crash key, service and debugger, prints the fix for each problem, and `--fix` applies the
+  dump settings it recommends. See [Use blackbox](docs/usage.md#check-that-a-crash-leaves-evidence).
 - **Needs no driver.** Windows performance counters, NVIDIA's NVML, the display kernel and the
   NVMe health log all work without one, and without elevation.
 
