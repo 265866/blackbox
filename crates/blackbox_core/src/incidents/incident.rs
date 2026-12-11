@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use crate::decode::Fingerprint;
+use crate::dumps::ArchivedFile;
 use crate::incidents::incident_class::IncidentClass;
 use crate::incidents::stored_event::StoredEvent;
 use crate::incidents::system_snapshot::{SnapshotChange, SystemSnapshot};
@@ -52,6 +53,8 @@ pub struct IncidentDetail {
     pub catalog: Option<Catalog>,
     /// The samples of the minutes before it, copied from the ring, oldest first.
     pub frames: Vec<SampleFrame>,
+    /// Its dumps and error report files in the crash archive, with what the debugger found.
+    pub files: Vec<ArchivedFile>,
 }
 
 /// What changed in the system snapshot since an earlier incident.

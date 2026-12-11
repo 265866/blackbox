@@ -1,6 +1,7 @@
 use std::fmt::{self, Display, Formatter};
 use std::time::Duration;
 
+use crate::dumps::ArchivedFileLine;
 use crate::incidents::incident::{Incident, IncidentDetail};
 use crate::incidents::incident_class::IncidentClass;
 use crate::incidents::span::Span;
@@ -70,6 +71,8 @@ impl Display for IncidentReport<'_> {
         writeln!(f)?;
         self.events(f)?;
         writeln!(f)?;
+        self.files(f)?;
+        writeln!(f)?;
         self.snapshot(f)?;
         writeln!(f)?;
         self.samples(f)
@@ -134,6 +137,28 @@ impl IncidentReport<'_> {
         }
         if detail.more_events > 0 {
             writeln!(f, "  ... and {} more like these", detail.more_events)?;
+        }
+        Ok(())
+    }
+
+    fn files(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let detail = self.detail;
+        if detail.files.is_empty() {
+            return writeln!(
+                f,
+                "Crash archive: no dump or error report of this incident is archived."
+            );
+        }
+        writeln!(f, "Crash archive:")?;
+        for file in &detail.files {
+            write!(
+                f,
+                "{}",
+                ArchivedFileLine {
+                    file,
+                    zone: self.zone
+                }
+            )?;
         }
         Ok(())
     }

@@ -1,0 +1,134 @@
+
+Microsoft (R) Windows Debugger Version 10.0.29617.1000 AMD64
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+
+Loading Dump File [C:\blackbox-test\archive\incident-50\102926-16812-01.dmp]
+Mini Kernel Dump File: Only registers and stack trace are available
+
+Symbol search path is: srv*C:\blackbox-test\symbols*https://msdl.microsoft.com/download/symbols
+Executable search path is:
+Windows 10 Kernel Version 26100 MP (16 procs) Free x64
+Product: WinNt, suite: TerminalServer SingleUserTS
+Kernel base = 0xfffff802`1a400000 PsLoadedModuleList = 0xfffff802`1b2f4f10
+Debug session time: Thu Oct 29 21:30:44.000 2026 (UTC - 7:00)
+System Uptime: 0 days 3:12:09.871
+Loading Kernel Symbols
+...............................................................
+Loading User Symbols
+PEB is paged out (Peb.Ldr = 00000000`00000000).  Type ".hh dbgerr001" for details
+Loading unloaded module list
+.............
+For analysis of this file, run !analyze -v
+nt!KeBugCheckEx:
+fffff802`1a8f5c90 48894c2408      mov     qword ptr [rsp+8],rcx ss:ffffd30b`6c1f7a10=000000000000001a
+0: kd> cdb: Reading initial command '!analyze -v; lmv; q'
+*******************************************************************************
+*                                                                             *
+*                        Bugcheck Analysis                                    *
+*                                                                             *
+*******************************************************************************
+
+MEMORY_MANAGEMENT (1a)
+    # Any other values for parameter 1 must be individually examined.
+Arguments:
+Arg1: 0000000000009696, A PFN was found with a reference count that doesn't match its
+	PTE count.
+Arg2: ffffa500301857f0
+Arg3: 0000000000000000
+Arg4: 0000000000000000
+
+Debugging Details:
+------------------
+
+
+KEY_VALUES_STRING: 1
+
+    Key  : Analysis.CPU.mSec
+    Value: 1546
+
+    Key  : Failure.Bucket
+    Value: 0x1a_9696_nt!MiDeletePteRun
+
+    Key  : Failure.Hash
+    Value: {5b3f2c7e-1d4a-8e90-b2c6-7a1f0e9d3c48}
+
+BUGCHECK_CODE:  1a
+
+BUGCHECK_P1: 9696
+
+BUGCHECK_P2: ffffa500301857f0
+
+BUGCHECK_P3: 0
+
+BUGCHECK_P4: 0
+
+FILE_IN_CAB:  102926-16812-01.dmp
+
+BLACKBOXBSD: 1 (!blackboxbsd)
+
+BLACKBOXNTFS: 1 (!blackboxntfs)
+
+BLACKBOXPNP: 1 (!blackboxpnp)
+
+BLACKBOXWINLOGON: 1
+
+PROCESS_NAME:  steam.exe
+
+STACK_TEXT:
+ffffd30b`6c1f7a08 fffff802`1a8a1b2e     : 00000000`0000001a 00000000`00009696 ffffa500`301857f0 00000000`00000000 : nt!KeBugCheckEx
+ffffd30b`6c1f7a10 fffff802`1a6d4e71     : 00000000`00000000 ffffd30b`6c1f7b40 ffffa500`301857f0 00000000`00000001 : nt!MiDeletePteRun+0x19ee71
+ffffd30b`6c1f7b20 fffff802`1a6d2c1d     : ffffe08f`3a2b1080 00000000`00000000 ffffd30b`6c1f7f30 00000000`00000000 : nt!MiDeleteVaTail+0x6d
+ffffd30b`6c1f7b50 fffff802`1a6d2903     : ffffa552`80180600 ffffe08f`3a2b1080 ffffd30b`6c1f7f30 00000000`00000000 : nt!MiWalkPageTablesRecursively+0x4cd
+ffffd30b`6c1f7c00 fffff802`1a6d2903     : ffffa552`a9400000 ffffe08f`3a2b1080 ffffd30b`6c1f7f30 00000000`00000001 : nt!MiWalkPageTablesRecursively+0x1b3
+ffffd30b`6c1f7cb0 fffff802`1a6d1f2b     : ffffa552`a954a000 ffffe08f`3a2b1080 ffffd30b`6c1f7f30 00000000`00000002 : nt!MiWalkPageTablesRecursively+0x1b3
+ffffd30b`6c1f7d60 fffff802`1a6d1a58     : 00000000`00000000 ffffe08f`3a2b1080 ffffd30b`6c1f7f30 00000000`00000003 : nt!MiWalkPageTablesRecursively+0x1b3
+ffffd30b`6c1f7e10 fffff802`1a6cf3f2     : ffffd30b`6c1f7f30 00000000`00000000 00000000`00000000 00000000`00000000 : nt!MiDeletePagablePteRange+0x268
+ffffd30b`6c1f8120 fffff802`1ab0e6a6     : ffffe08f`3a2b1080 00000000`00000000 00000000`00000000 00000000`00000000 : nt!MiDeleteVad+0x3b2
+ffffd30b`6c1f8230 fffff802`1ab0de1c     : ffffe08f`3a2b1080 00000000`00000000 ffffe08f`4d6e2080 00000000`00000000 : nt!MiFreeVadRange+0xa6
+ffffd30b`6c1f8290 fffff802`1aa96a85     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : nt!MmFreeVirtualMemory+0x58c
+ffffd30b`6c1f83e0 fffff802`1a9087e5     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : nt!NtFreeVirtualMemory+0x95
+ffffd30b`6c1f8440 00007ffa`3cd02a14     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : nt!KiSystemServiceCopyEnd+0x25
+00000071`8a5fe5d8 00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : 0x00007ffa`3cd02a14
+
+
+SYMBOL_NAME:  nt!MiDeletePteRun+19ee71
+
+MODULE_NAME: nt
+
+IMAGE_NAME:  ntkrnlmp.exe
+
+IMAGE_VERSION:  10.0.26100.7171
+
+STACK_COMMAND: .cxr; .ecxr ; kb
+
+BUCKET_ID_FUNC_OFFSET:  19ee71
+
+FAILURE_BUCKET_ID:  0x1a_9696_nt!MiDeletePteRun
+
+OSPLATFORM_TYPE:  x64
+
+OSNAME:  Windows 10
+
+FAILURE_ID_HASH:  {5b3f2c7e-1d4a-8e90-b2c6-7a1f0e9d3c48}
+
+Followup:     MachineOwner
+---------
+
+start             end                 module name
+fffff802`1a400000 fffff802`1b44f000   nt         (pdb symbols)          c:\blackbox-test\symbols\ntkrnlmp.pdb\0F8E3D2A6C1B4E7F9A0D5C3B2E1F4A6B1\ntkrnlmp.pdb
+    Loaded symbol image file: ntkrnlmp.exe
+    Image path: ntkrnlmp.exe
+    Image name: ntkrnlmp.exe
+    Image was built with /Brepro flag.
+    Timestamp:        6F2A1C3D (This is a reproducible build file hash, not a timestamp)
+    CheckSum:         00B7A4E2
+    ImageSize:        0104F000
+    File version:     10.0.26100.7171
+    Product version:  10.0.26100.7171
+    File flags:       0 (Mask 3F)
+    File OS:          40004 NT Win32
+    File type:        1.0 App
+    File date:        00000000.00000000
+    Translations:     0409.04b0
+quit:

@@ -1307,7 +1307,7 @@ fn the_schema_is_created_once_and_a_reader_refuses_what_it_doesnt_know() {
     let dir = scratch("schema");
     let path = dir.join("blackbox.db");
     let store = Store::open(&path, StoreAccess::Write).expect("creates");
-    assert_eq!(store.schema_version().expect("reads"), 1, "version 1");
+    assert_eq!(store.schema_version().expect("reads"), 2, "version 2");
     drop(store);
     assert!(
         Store::open(&path, StoreAccess::Read).is_ok(),
@@ -1315,14 +1315,14 @@ fn the_schema_is_created_once_and_a_reader_refuses_what_it_doesnt_know() {
     );
     let newer = dir.join("newer.db");
     Connection::open(&newer)
-        .and_then(|connection| connection.pragma_update(None, "user_version", 2))
+        .and_then(|connection| connection.pragma_update(None, "user_version", 3))
         .expect("a database from a newer blackbox");
     assert!(
         matches!(
             Store::open(&newer, StoreAccess::Write),
             Err(StoreError::NewerSchema {
-                found: 2,
-                supported: 1
+                found: 3,
+                supported: 2
             })
         ),
         "a database from a newer blackbox is refused, not changed"
@@ -1480,5 +1480,52 @@ fn a_program_crash_or_hang_gets_no_samples_copied() {
         "only the hardware error's samples are copied"
     );
     drop(store);
+    fs::remove_dir_all(&dir).expect("the test directory should be removable");
+}
+
+/// The version 1 schema as the released blackbox created it, with one incident, for the
+/// migration test.
+const VERSION_1_DATABASE: &str = "CREATE TABLE incidents (
+        id INTEGER PRIMARY KEY, class TEXT NOT NULL, first_us INTEGER NOT NULL,
+        last_us INTEGER NOT NULL, count INTEGER NOT NULL, summary TEXT NOT NULL,
+        search TEXT NOT NULL, grouping_key TEXT NOT NULL, reasons TEXT NOT NULL,
+        origin TEXT UNIQUE, boot_us INTEGER, gap_us INTEGER, snapshot_id INTEGER,
+        samples_until_us INTEGER
+    ) STRICT;
+    INSERT INTO incidents (class, first_us, last_us, count, summary, search, grouping_key,
+        reasons) VALUES ('hardware_error', 1, 1, 1, 'A summary', 'Search', 'key', 'why');
+    PRAGMA user_version = 1;";
+
+#[test]
+fn a_version_1_database_gains_the_archive_for_a_writer_and_stays_for_a_reader() {
+    let dir = scratch("migration");
+    let path = dir.join("blackbox.db");
+    Connection::open(&path)
+        .and_then(|connection| connection.execute_batch(VERSION_1_DATABASE))
+        .expect("a version 1 database");
+    let reader = Store::open(&path, StoreAccess::Read).expect("a reader opens version 1");
+    assert_eq!(reader.schema_version().expect("reads"), 1, "unchanged");
+    assert_eq!(
+        reader.incident_files(1).expect("reads").len(),
+        0,
+        "no archive yet"
+    );
+    assert!(
+        matches!(reader.pending_analyses(), Err(StoreError::NoArchive)),
+        "the archive's queries say why they can't run"
+    );
+    drop(reader);
+    let writer = Store::open(&path, StoreAccess::Write).expect("a writer migrates");
+    assert_eq!(writer.schema_version().expect("reads"), 2, "version 2");
+    assert_eq!(
+        writer.incidents(None).expect("lists").len(),
+        1,
+        "the incident stays"
+    );
+    assert!(
+        writer.pending_analyses().expect("reads").is_empty(),
+        "the archive is empty"
+    );
+    drop(writer);
     fs::remove_dir_all(&dir).expect("the test directory should be removable");
 }

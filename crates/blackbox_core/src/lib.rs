@@ -7,10 +7,13 @@
 mod adl_adapter;
 mod adl_pm_log;
 mod board;
+mod byte_size;
 mod channel;
 mod clock;
 mod counter_rate;
 pub mod decode;
+pub mod doctor;
+pub mod dumps;
 mod gpu_metric;
 mod igcl_item;
 mod igcl_telemetry;
@@ -34,6 +37,7 @@ mod version_line;
 
 pub use adl_adapter::{AdlAdapter, AdlGpu};
 pub use adl_pm_log::{ADL_PM_LOG_SENSORS, AdlPmLog, AdlSensor};
+pub use byte_size::ByteSize;
 pub use channel::{Channel, ChannelId, Prominence};
 pub use clock::{Clock, SystemClock};
 pub use gpu_metric::{GpuMetric, GpuReadings};
