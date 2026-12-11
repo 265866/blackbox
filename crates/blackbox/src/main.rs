@@ -1,8 +1,19 @@
 //! `blackbox`: Records hardware sensors and Windows crash evidence in the background, so you can see what happened before a crash, freeze or sudden shutdown.
 
+mod analyzing;
+#[cfg_attr(
+    dylint_lib = "trellis_lints",
+    expect(
+        file_named_after_item,
+        reason = "the module is the archive thread, its spawn and join functions; ArchiveStart \
+                  is only what the thread starts from"
+    )
+)]
+mod archiving;
 mod capture;
 mod data_location;
 mod decoding;
+mod doctoring;
 mod incident_reading;
 mod invocation;
 mod logging;
@@ -48,6 +59,12 @@ fn main() -> ExitCode {
         Invocation::Decode { since, output } => decoding::decode(since, output),
         Invocation::Incidents { data_dir, since } => incident_reading::incidents(data_dir, since),
         Invocation::Show { data_dir, id } => incident_reading::show(data_dir, id),
+        Invocation::Doctor { data_dir, action } => doctoring::doctor(data_dir, action),
+        Invocation::Analyze {
+            data_dir,
+            dump,
+            timeout,
+        } => analyzing::analyze(data_dir, &dump, timeout),
         Invocation::Tail {
             data_dir,
             seconds,

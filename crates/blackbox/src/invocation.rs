@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use blackbox_core::doctor::CrashKeyFix;
 use blackbox_core::{AgeDisplay, TailColumns};
 use clap::builder::{PathBufValueParser, RangedI64ValueParser, RangedU64ValueParser};
 use clap::error::ErrorKind;
@@ -15,6 +16,35 @@ pub(crate) enum DecodeOutput {
     /// The decoded evidence of each event as a JSON array, without the raw records.
     Json,
 }
+
+/// What `blackbox doctor` does after its checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DoctorAction {
+    /// Only check and print.
+    Check,
+    /// Apply the registry changes the checks recommend.
+    Fix {
+        /// Whether to turn on the default crash key when none is configured.
+        crash_key: CrashKeyFix,
+        /// Whether to ask before changing anything.
+        confirm: Confirm,
+    },
+    /// Put back the values an earlier `--fix` replaced.
+    Undo,
+}
+
+/// Whether `doctor --fix` asks on the console before it changes anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Confirm {
+    /// Ask, and change nothing unless the answer is yes.
+    Ask,
+    /// Don't ask: `--yes`.
+    Assume,
+}
+
+/// How long `analyze` gives the debugger when nothing else is asked: 5 minutes, enough for a
+/// first run that downloads the kernel's symbols.
+pub(crate) const ANALYSIS_TIMEOUT: Duration = Duration::from_mins(5);
 
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +74,17 @@ pub(crate) enum Invocation {
     },
     /// Show one incident in full.
     Show { data_dir: Option<PathBuf>, id: i64 },
+    /// Check whether a crash will leave evidence, and fix the dump settings.
+    Doctor {
+        data_dir: Option<PathBuf>,
+        action: DoctorAction,
+    },
+    /// Run the debugger's analysis on a dump.
+    Analyze {
+        data_dir: Option<PathBuf>,
+        dump: PathBuf,
+        timeout: Duration,
+    },
     /// Show recent samples.
     Tail {
         data_dir: Option<PathBuf>,
@@ -94,6 +135,20 @@ impl Invocation {
                 data_dir,
                 id: show.get_one::<i64>("id").copied().unwrap_or(0),
             },
+            Some(("doctor", doctor)) => Self::Doctor {
+                data_dir,
+                action: doctor_action(doctor),
+            },
+            Some(("analyze", analyze)) => Self::Analyze {
+                data_dir,
+                dump: analyze
+                    .get_one::<PathBuf>("dump")
+                    .cloned()
+                    .unwrap_or_default(),
+                timeout: analyze
+                    .get_one::<u64>("timeout")
+                    .map_or(ANALYSIS_TIMEOUT, |&seconds| Duration::from_secs(seconds)),
+            },
             Some(("tail", tail)) => Self::Tail {
                 data_dir,
                 seconds: tail.get_one::<u64>("seconds").copied().unwrap_or(5),
@@ -108,6 +163,27 @@ impl Invocation {
                 return Err(command().error(ErrorKind::MissingSubcommand, "a command is required"));
             }
         })
+    }
+}
+
+fn doctor_action(doctor: &ArgMatches) -> DoctorAction {
+    if doctor.get_flag("undo") {
+        return DoctorAction::Undo;
+    }
+    if !doctor.get_flag("fix") {
+        return DoctorAction::Check;
+    }
+    DoctorAction::Fix {
+        crash_key: if doctor.get_flag("crash-key") {
+            CrashKeyFix::EnableDefault
+        } else {
+            CrashKeyFix::Leave
+        },
+        confirm: if doctor.get_flag("yes") {
+            Confirm::Assume
+        } else {
+            Confirm::Ask
+        },
     }
 }
 
@@ -216,6 +292,8 @@ fn command() -> Command {
         .subcommand(decode)
         .subcommand(incidents_command())
         .subcommand(show_command())
+        .subcommand(doctor_command())
+        .subcommand(analyze_command())
 }
 
 /// The `incidents` command.
@@ -250,6 +328,68 @@ fn show_command() -> Command {
         )
 }
 
+/// The `doctor` command.
+fn doctor_command() -> Command {
+    Command::new("doctor")
+        .about(
+            "Check whether a crash or freeze will leave evidence: the dump settings, page file, \
+             crash key, service, recorder and debugger",
+        )
+        .arg(
+            Arg::new("fix")
+                .long("fix")
+                .action(ArgAction::SetTrue)
+                .conflicts_with("undo")
+                .help(
+                    "Apply the dump settings the checks recommend, after showing each change \
+                     (elevated)",
+                ),
+        )
+        .arg(
+            Arg::new("crash-key")
+                .long("crash-key")
+                .action(ArgAction::SetTrue)
+                .requires("fix")
+                .help(
+                    "With --fix, turn on right Ctrl + Scroll Lock as the crash key when none is \
+                     configured",
+                ),
+        )
+        .arg(
+            Arg::new("yes")
+                .long("yes")
+                .action(ArgAction::SetTrue)
+                .requires("fix")
+                .help("With --fix, don't ask before changing anything"),
+        )
+        .arg(
+            Arg::new("undo")
+                .long("undo")
+                .action(ArgAction::SetTrue)
+                .help("Put back the values the last --fix replaced (elevated)"),
+        )
+}
+
+/// The `analyze` command.
+fn analyze_command() -> Command {
+    Command::new("analyze")
+        .about("Run the debugger's !analyze -v on a dump and print what names the failure")
+        .arg(
+            Arg::new("dump")
+                .value_name("DUMP")
+                .required(true)
+                .value_parser(PathBufValueParser::new())
+                .help("The dump file, such as a small dump from C:\\Windows\\Minidump"),
+        )
+        .arg(
+            Arg::new("timeout")
+                .long("timeout")
+                .value_name("SECONDS")
+                .value_parser(RangedU64ValueParser::<u64>::new().range(10..=3600))
+                .help("Stop the debugger after this many seconds [default: 300]"),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
@@ -258,7 +398,9 @@ mod tests {
 
     use blackbox_core::{AgeDisplay, TailColumns};
 
-    use super::{DecodeOutput, Invocation};
+    use blackbox_core::doctor::CrashKeyFix;
+
+    use super::{Confirm, DecodeOutput, DoctorAction, Invocation};
 
     fn parse(arguments: &[&str]) -> Result<Invocation, clap::Error> {
         let arguments: Vec<OsString> = ["blackbox"]
@@ -369,5 +511,71 @@ mod tests {
             "more than an hour"
         );
         assert!(parse(&[]).is_err(), "no command");
+    }
+    #[test]
+    fn doctor_checks_by_default_and_fix_takes_its_options() {
+        assert_eq!(
+            parse(&["doctor"]).expect("valid"),
+            Invocation::Doctor {
+                data_dir: None,
+                action: DoctorAction::Check,
+            },
+            "a check"
+        );
+        assert_eq!(
+            parse(&["doctor", "--fix", "--crash-key", "--yes"]).expect("valid"),
+            Invocation::Doctor {
+                data_dir: None,
+                action: DoctorAction::Fix {
+                    crash_key: CrashKeyFix::EnableDefault,
+                    confirm: Confirm::Assume,
+                },
+            },
+            "a fix with the crash key, without asking"
+        );
+        assert_eq!(
+            parse(&["doctor", "--undo"]).expect("valid"),
+            Invocation::Doctor {
+                data_dir: None,
+                action: DoctorAction::Undo,
+            },
+            "an undo"
+        );
+        assert!(
+            parse(&["doctor", "--crash-key"]).is_err(),
+            "--crash-key needs --fix"
+        );
+        assert!(parse(&["doctor", "--yes"]).is_err(), "--yes needs --fix");
+        assert!(
+            parse(&["doctor", "--fix", "--undo"]).is_err(),
+            "fix or undo"
+        );
+    }
+
+    #[test]
+    fn analyze_takes_a_dump_and_a_timeout() {
+        assert_eq!(
+            parse(&["analyze", r"C:\dumps\a.dmp"]).expect("valid"),
+            Invocation::Analyze {
+                data_dir: None,
+                dump: PathBuf::from(r"C:\dumps\a.dmp"),
+                timeout: Duration::from_mins(5),
+            },
+            "the default 5 minutes"
+        );
+        assert_eq!(
+            parse(&["analyze", "a.dmp", "--timeout", "60"]).expect("valid"),
+            Invocation::Analyze {
+                data_dir: None,
+                dump: PathBuf::from("a.dmp"),
+                timeout: Duration::from_secs(60),
+            },
+            "a minute"
+        );
+        assert!(parse(&["analyze"]).is_err(), "a dump is needed");
+        assert!(
+            parse(&["analyze", "a.dmp", "--timeout", "1"]).is_err(),
+            "too short"
+        );
     }
 }

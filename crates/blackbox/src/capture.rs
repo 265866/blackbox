@@ -1,6 +1,7 @@
 use std::error::Error;
 use std::mem;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
 use std::thread::{self, Builder, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -62,6 +63,9 @@ pub(crate) struct CaptureStart {
     pub(crate) previous: PreviousRecording,
     /// The recorder's stop event.
     pub(crate) stop: StopEvent,
+    /// Wakes the archive thread: once the database is ready, and when an event about a dump or
+    /// a kernel report is saved.
+    pub(crate) archive_wake: Option<Sender<()>>,
 }
 
 /// How the recorder's previous session ended, read from the ring before this one started.
@@ -212,10 +216,15 @@ impl Capture {
     }
 
     fn run(&mut self, start: &CaptureStart) {
+        wake_archive(start.archive_wake.as_ref());
         let mut boot_pass_due = true;
         let mut woke_for_events = false;
         loop {
-            let boot_evidence = self.read_all(&start.stop);
+            let saved = self.read_all(&start.stop);
+            let boot_evidence = saved.boot_evidence;
+            if saved.dump_evidence {
+                wake_archive(start.archive_wake.as_ref());
+            }
             let now = self.clock.utc();
             let settling = now < self.current_boot.plus(SETTLE + IDLE_WAKE);
             if boot_pass_due || boot_evidence || settling {
@@ -246,19 +255,21 @@ impl Capture {
     }
 
     /// Reads what every subscription has waiting into the database and groups it, until each
-    /// reports no more, and returns whether any of it tells how a Windows session ended.
-    fn read_all(&mut self, stop: &StopEvent) -> bool {
-        let mut boot_evidence = false;
+    /// reports no more, and returns what the saved events tell.
+    fn read_all(&mut self, stop: &StopEvent) -> Saved {
+        let mut saved = Saved::default();
         for index in 0..self.subscriptions.len() {
             loop {
                 let read = self.read_batch(index);
-                boot_evidence |= self.save(index);
+                let batch = self.save(index);
+                saved.boot_evidence |= batch.boot_evidence;
+                saved.dump_evidence |= batch.dump_evidence;
                 if read == 0 || stop.wait_timeout(Duration::ZERO) {
                     break;
                 }
             }
         }
-        boot_evidence
+        saved
     }
 
     /// Reads one batch from the subscription at `index` into its unsaved events, and returns
@@ -313,17 +324,26 @@ impl Capture {
     }
 
     /// Saves the unsaved events of the subscription at `index` with their incidents, and
-    /// returns whether any tells how a Windows session ended.
-    fn save(&mut self, index: usize) -> bool {
+    /// returns what they tell.
+    fn save(&mut self, index: usize) -> Saved {
         let channel = &mut self.subscriptions[index];
         if channel.unsaved.is_empty() && channel.bookmark.is_none() {
-            return false;
+            return Saved::default();
         }
         let name = channel.subscription.channel().to_owned();
         let boot_evidence = channel
             .unsaved
             .iter()
             .any(|event| event.kind.is_boot_evidence() || event.kind == EventKind::KernelStarted);
+        let dump_evidence = channel.unsaved.iter().any(|event| {
+            matches!(
+                event.kind,
+                EventKind::BugCheck
+                    | EventKind::BugCheckReport
+                    | EventKind::KernelLiveDump
+                    | EventKind::DumpWritten
+            )
+        });
         match self.store.insert_events(
             &name,
             &channel.unsaved,
@@ -340,7 +360,10 @@ impl Capture {
                         tracing::info!(incident, "new incident");
                     }
                 }
-                boot_evidence
+                Saved {
+                    boot_evidence,
+                    dump_evidence,
+                }
             }
             Err(error) => {
                 tracing::warn!(
@@ -348,7 +371,7 @@ impl Capture {
                     %error,
                     "captured events couldn't be saved; trying again at the next wake"
                 );
-                false
+                Saved::default()
             }
         }
     }
@@ -452,6 +475,24 @@ impl Capture {
             self.last_ring_read = Some(Instant::now());
         }
         allowed
+    }
+}
+
+/// What the events a read saved tell.
+#[derive(Debug, Clone, Copy, Default)]
+struct Saved {
+    /// Some tell how a Windows session ended, or that one started.
+    boot_evidence: bool,
+    /// Some are about a dump or a kernel report, which the archive may now copy and link.
+    dump_evidence: bool,
+}
+
+/// Wakes the archive thread, if there is one; a full or gone channel needs no wake.
+fn wake_archive(wake: Option<&Sender<()>>) {
+    if let Some(wake) = wake
+        && wake.send(()).is_err()
+    {
+        tracing::debug!("the archive thread has stopped");
     }
 }
 
