@@ -118,19 +118,26 @@ const SCHEMA_V1: &str = "CREATE TABLE bookmarks (
         settled INTEGER NOT NULL
     ) STRICT;";
 
+/// Version 3 keeps, with each boot, how the recorder's session before it ended, so a boot
+/// classified again once the recorder has restarted, as a crash soon after a crash makes it,
+/// keeps the recorder's last sign of life: `ring_end` is `clean` or `unclean`, and `ring_us`
+/// the clean stop or the newest sample.
+const SCHEMA_V3: &str = "ALTER TABLE boots ADD COLUMN ring_end TEXT;
+    ALTER TABLE boots ADD COLUMN ring_us INTEGER;";
+
 /// The incident database, `blackbox.db` in the data directory: the events the recorder
 /// captured, the incidents it made of them, the system snapshots, and the samples copied from
 /// the ring for each incident.
 #[derive(Debug)]
 pub struct Store {
     pub(super) connection: Connection,
-    /// The schema version: 1 for a database a reader found before the recorder added the
-    /// archive, else [`SCHEMA_VERSION`].
+    /// The schema version: 1 or 2 for a database a reader found before the recorder added the
+    /// archive or the boots' recorder ends, else [`SCHEMA_VERSION`].
     pub(super) version: i64,
 }
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// What a command does with the database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,15 +210,16 @@ impl Store {
             .map_err(StoreError::sqlite("reading the schema version"))
     }
 
-    /// Brings the schema to [`SCHEMA_VERSION`] for a writer, creating it or adding version 2 to
-    /// a version 1 database in one transaction, and returns the version the database is at. A
-    /// reader leaves a version 1 database as it is, without the archive.
+    /// Brings the schema to [`SCHEMA_VERSION`] for a writer, creating it or adding the versions
+    /// an older database lacks in one transaction, and returns the version the database is at. A
+    /// reader leaves an older database as it is.
     fn create_schema(&mut self, path: &Path, access: StoreAccess) -> Result<i64, StoreError> {
         let steps = match (self.schema_version()?, access) {
             (SCHEMA_VERSION, _) => return Ok(SCHEMA_VERSION),
-            (1, StoreAccess::Read) => return Ok(1),
-            (1, StoreAccess::Write) => [store_archive::SCHEMA_V2].as_slice(),
-            (0, StoreAccess::Write) => [SCHEMA_V1, store_archive::SCHEMA_V2].as_slice(),
+            (found @ (1 | 2), StoreAccess::Read) => return Ok(found),
+            (2, StoreAccess::Write) => [SCHEMA_V3].as_slice(),
+            (1, StoreAccess::Write) => [store_archive::SCHEMA_V2, SCHEMA_V3].as_slice(),
+            (0, StoreAccess::Write) => [SCHEMA_V1, store_archive::SCHEMA_V2, SCHEMA_V3].as_slice(),
             (0, StoreAccess::Read) => {
                 return Err(StoreError::Missing {
                     path: path.display().to_string(),
@@ -434,13 +442,16 @@ impl Store {
             let head_end = next.map_or(boot.plus(SETTLE), |next| next.min(boot.plus(SETTLE)));
             let before = events_between(&transaction, previous, boot)?;
             let after = events_between(&transaction, boot, head_end)?;
-            let ring = recording.filter(|end| {
+            let ring = match recording.filter(|end| {
                 let last = match *end {
                     SessionEnd::Clean { at } => Some(at),
                     SessionEnd::Unclean { last_alive } => last_alive,
                 };
                 last.is_some_and(|last| (previous..boot).contains(&last))
-            });
+            }) {
+                Some(end) => Some(end),
+                None => stored_ring(&transaction, boot).map_err(StoreError::sqlite(action))?,
+            };
             let verdict = BootVerdict::classify(&BootEvidence {
                 boot,
                 before: &before,
@@ -1053,6 +1064,28 @@ fn boot_starts(connection: &Connection) -> rusqlite::Result<Vec<UtcMicros>> {
     Ok(boots)
 }
 
+/// How the recorder's session before `boot` ended, as an earlier pass saved it with the boot.
+fn stored_ring(connection: &Connection, boot: UtcMicros) -> rusqlite::Result<Option<SessionEnd>> {
+    use rusqlite::OptionalExtension as _;
+
+    let row: Option<(Option<String>, Option<i64>)> = connection
+        .query_row(
+            "SELECT ring_end, ring_us FROM boots WHERE boot_us = ?1",
+            params![boot.micros()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((Some(end), at)) = row else {
+        return Ok(None);
+    };
+    let at = at.map(UtcMicros::from_micros);
+    Ok(match (end.as_str(), at) {
+        ("clean", Some(at)) => Some(SessionEnd::Clean { at }),
+        ("unclean", last_alive) => Some(SessionEnd::Unclean { last_alive }),
+        _ => None,
+    })
+}
+
 fn is_settled(connection: &Connection, boot: UtcMicros) -> rusqlite::Result<bool> {
     connection.query_row(
         "SELECT EXISTS (SELECT 1 FROM boots WHERE boot_us = ?1 AND settled = 1)",
@@ -1071,10 +1104,20 @@ fn save_boot(
     ring: Option<SessionEnd>,
     settled: bool,
 ) -> rusqlite::Result<Option<i64>> {
+    let (ring_end, ring_us) = match ring {
+        Some(SessionEnd::Clean { at }) => (Some("clean"), Some(at.micros())),
+        Some(SessionEnd::Unclean { last_alive }) => {
+            (Some("unclean"), last_alive.map(UtcMicros::micros))
+        }
+        None => (None, None),
+    };
     transaction.execute(
-        "INSERT INTO boots (boot_us, settled) VALUES (?1, ?2) \
-         ON CONFLICT (boot_us) DO UPDATE SET settled = excluded.settled",
-        params![boot.micros(), settled],
+        "INSERT INTO boots (boot_us, settled, ring_end, ring_us) VALUES (?1, ?2, ?3, ?4) \
+         ON CONFLICT (boot_us) DO UPDATE SET settled = excluded.settled, \
+         ring_us = CASE WHEN excluded.ring_end IS NULL THEN boots.ring_us \
+         ELSE excluded.ring_us END, \
+         ring_end = COALESCE(excluded.ring_end, boots.ring_end)",
+        params![boot.micros(), settled, ring_end, ring_us],
     )?;
     let origin = format!("boot:{}", boot.micros());
     let Some(verdict) = verdict.filter(|verdict| verdict.class != IncidentClass::CleanShutdown)

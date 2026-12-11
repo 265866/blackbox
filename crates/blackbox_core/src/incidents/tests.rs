@@ -1403,7 +1403,7 @@ fn the_schema_is_created_once_and_a_reader_refuses_what_it_doesnt_know() {
     let dir = scratch("schema");
     let path = dir.join("blackbox.db");
     let store = Store::open(&path, StoreAccess::Write).expect("creates");
-    assert_eq!(store.schema_version().expect("reads"), 2, "version 2");
+    assert_eq!(store.schema_version().expect("reads"), 3, "version 3");
     drop(store);
     assert!(
         Store::open(&path, StoreAccess::Read).is_ok(),
@@ -1411,14 +1411,14 @@ fn the_schema_is_created_once_and_a_reader_refuses_what_it_doesnt_know() {
     );
     let newer = dir.join("newer.db");
     Connection::open(&newer)
-        .and_then(|connection| connection.pragma_update(None, "user_version", 3))
+        .and_then(|connection| connection.pragma_update(None, "user_version", 4))
         .expect("a database from a newer blackbox");
     assert!(
         matches!(
             Store::open(&newer, StoreAccess::Write),
             Err(StoreError::NewerSchema {
-                found: 3,
-                supported: 2
+                found: 4,
+                supported: 3
             })
         ),
         "a database from a newer blackbox is refused, not changed"
@@ -1590,6 +1590,8 @@ const VERSION_1_DATABASE: &str = "CREATE TABLE incidents (
     ) STRICT;
     INSERT INTO incidents (class, first_us, last_us, count, summary, search, grouping_key,
         reasons) VALUES ('hardware_error', 1, 1, 1, 'A summary', 'Search', 'key', 'why');
+    CREATE TABLE boots (boot_us INTEGER PRIMARY KEY, settled INTEGER NOT NULL) STRICT;
+    INSERT INTO boots (boot_us, settled) VALUES (1, 1);
     PRAGMA user_version = 1;";
 
 #[test]
@@ -1612,7 +1614,7 @@ fn a_version_1_database_gains_the_archive_for_a_writer_and_stays_for_a_reader() 
     );
     drop(reader);
     let writer = Store::open(&path, StoreAccess::Write).expect("a writer migrates");
-    assert_eq!(writer.schema_version().expect("reads"), 2, "version 2");
+    assert_eq!(writer.schema_version().expect("reads"), 3, "version 3");
     assert_eq!(
         writer.incidents(None).expect("lists").len(),
         1,
@@ -1650,6 +1652,74 @@ fn a_write_waits_for_another_connections_write_to_finish() {
         1,
         "one incident"
     );
+    drop(store);
+    fs::remove_dir_all(&dir).expect("the test directory should be removable");
+}
+
+#[test]
+fn a_restart_soon_after_a_crash_keeps_its_last_sign_of_life() {
+    let dir = scratch("crash-loop");
+    let mut store = open(&dir);
+    let fields = restart_fields(0, "0x0", ZERO_RESTART, "false");
+    let data = dirty_six_minutes();
+    Timeline {
+        before: &[],
+        after: &[restart(&fields), dirty(&data)],
+    }
+    .store(&mut store);
+    let first_end = at("2026-12-01T11:59:58Z");
+    store
+        .classify_boots(&BootPass {
+            recording: Some(SessionEnd::Unclean {
+                last_alive: Some(first_end),
+            }),
+            current_boot: Some(at(BOOT)),
+            now: at("2026-12-01T12:01:00Z"),
+        })
+        .expect("the first boot classifies");
+    let third = kernel_started("2026-12-01T12:10:00.0000000Z");
+    store_events(
+        &mut store,
+        "System",
+        &[
+            Fixture {
+                provider: "Microsoft-Windows-Kernel-General",
+                id: 12,
+                level: 4,
+                time: "2026-12-01T12:10:01.0000000Z",
+                record: 200,
+                data: &third,
+            },
+            Fixture {
+                time: "2026-12-01T12:10:05.0000000Z",
+                record: 201,
+                ..restart(&fields)
+            },
+        ],
+    );
+    store
+        .classify_boots(&BootPass {
+            recording: Some(SessionEnd::Unclean {
+                last_alive: Some(at("2026-12-01T12:09:00Z")),
+            }),
+            current_boot: Some(at("2026-12-01T12:10:00Z")),
+            now: at("2026-12-01T12:11:00Z"),
+        })
+        .expect("the second boot classifies");
+    let incidents = store.incidents(None).expect("incidents list");
+    let first = incidents.first().expect("the first crash's incident");
+    assert_eq!(
+        first.first, first_end,
+        "still placed at the recorder's newest sample: {:?}",
+        first.reasons
+    );
+    assert_eq!(
+        first.class,
+        IncidentClass::HardResetOrPowerLoss,
+        "{:?}",
+        first.reasons
+    );
+    assert_eq!(incidents.len(), 2, "one incident per crash");
     drop(store);
     fs::remove_dir_all(&dir).expect("the test directory should be removable");
 }
