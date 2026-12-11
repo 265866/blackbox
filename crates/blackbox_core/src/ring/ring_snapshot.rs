@@ -8,8 +8,9 @@ use crate::ring::data_block::DataBlock;
 use crate::ring::header::{Header, HeaderRead};
 use crate::ring::ring_error::RingError;
 use crate::ring::ring_layout::{DATA_START, HEADER_COPIES, RingLayout};
-use crate::ring::session_info::SessionInfo;
+use crate::ring::session_info::{PreviousSession, SessionEnd, SessionInfo};
 use crate::sample::SampleFrame;
+use crate::utc_micros::UtcMicros;
 
 /// The data blocks read per device call while scanning, 1 MiB.
 const SCAN_CHUNK: usize = 256;
@@ -136,6 +137,52 @@ impl RingSnapshot {
                 .is_some_and(|frame| frame.sample.utc < cutoff);
             for frame in decoded.frames {
                 if frame.sample.utc >= cutoff {
+                    frames.push(frame);
+                }
+            }
+            if older {
+                break;
+            }
+        }
+        frames.sort_unstable_by_key(|frame| frame.seq);
+        frames
+    }
+
+    /// How the session the header records ended, as the next session records it: at its
+    /// clean-shutdown marker, or without one at its newest frame. `None` for a ring never
+    /// started.
+    #[must_use]
+    pub fn last_session_end(&self) -> Option<PreviousSession> {
+        let session = self.header?.session;
+        let end = match session.clean_stop {
+            Some(at) => SessionEnd::Clean { at },
+            None => SessionEnd::Unclean {
+                last_alive: self
+                    .newest_block()
+                    .filter(|block| block.session == session.session)
+                    .and_then(|block| block.frames.last().map(|frame| frame.sample.utc)),
+            },
+        };
+        Some(PreviousSession {
+            session: session.session,
+            end,
+        })
+    }
+
+    /// The frames taken from `from` to `to`, both included, by wall-clock time, oldest first.
+    #[must_use]
+    pub fn frames_between(&self, from: UtcMicros, to: UtcMicros) -> Vec<SampleFrame> {
+        let mut frames = Vec::new();
+        for &block in self.valid.iter().rev() {
+            let Some(decoded) = self.decode(block) else {
+                continue;
+            };
+            let older = decoded
+                .frames
+                .last()
+                .is_some_and(|frame| frame.sample.utc < from);
+            for frame in decoded.frames {
+                if (from..=to).contains(&frame.sample.utc) {
                     frames.push(frame);
                 }
             }

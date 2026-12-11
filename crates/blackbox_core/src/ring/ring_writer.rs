@@ -7,7 +7,7 @@ use crate::ring::header::Header;
 use crate::ring::ring_error::RingError;
 use crate::ring::ring_layout::{CATALOG_BLOCKS, HEADER_COPIES, RingLayout};
 use crate::ring::ring_snapshot::{self, RingSnapshot};
-use crate::ring::session_info::{PreviousSession, SessionEnd, SessionInfo};
+use crate::ring::session_info::SessionInfo;
 use crate::sample::Sample;
 use crate::utc_micros::UtcMicros;
 
@@ -49,23 +49,7 @@ impl<D: BlockDevice> RingWriter<D> {
         let snapshot = RingSnapshot::read(&mut device)?;
         let layout = RingLayout::try_new(device.len_blocks())?;
         let newest = snapshot.newest_block();
-        let previous = snapshot.header().map(|header| {
-            let session = header.session;
-            let end = match session.clean_stop {
-                Some(at) => SessionEnd::Clean { at },
-                None => SessionEnd::Unclean {
-                    last_alive: newest
-                        .as_ref()
-                        .filter(|block| block.session == session.session)
-                        .and_then(|block| block.frames.last())
-                        .map(|frame| frame.sample.utc),
-                },
-            };
-            PreviousSession {
-                session: session.session,
-                end,
-            }
-        });
+        let previous = snapshot.last_session_end();
         let catalog_bytes = catalog.encode();
         let capacity = usize::try_from(CATALOG_BLOCKS).unwrap_or(0) * BLOCK_SIZE;
         if catalog_bytes.len() > capacity {
