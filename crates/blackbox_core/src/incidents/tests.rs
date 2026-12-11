@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use std::{env, fs, process};
+use std::{env, fs, process, thread};
 
 use rusqlite::{Connection, ffi};
 
@@ -1623,5 +1623,33 @@ fn a_version_1_database_gains_the_archive_for_a_writer_and_stays_for_a_reader() 
         "the archive is empty"
     );
     drop(writer);
+    fs::remove_dir_all(&dir).expect("the test directory should be removable");
+}
+
+#[test]
+fn a_write_waits_for_another_connections_write_to_finish() {
+    let dir = scratch("busy");
+    let mut store = open(&dir);
+    let holder = Connection::open(dir.join("blackbox.db")).expect("a second connection");
+    holder
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("the second connection takes the write lock");
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        holder
+            .execute_batch("COMMIT")
+            .expect("the second connection commits");
+    });
+    let events = [whea("2026-12-01T10:00:00.0000000Z", 1).captured()];
+    let stored = store.insert_events("System", &events, None, at(NOW));
+    release.join().expect("the second connection's thread ends");
+    assert_eq!(
+        stored
+            .expect("the events store once the other write ends")
+            .len(),
+        1,
+        "one incident"
+    );
+    drop(store);
     fs::remove_dir_all(&dir).expect("the test directory should be removable");
 }
