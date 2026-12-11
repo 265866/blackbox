@@ -1,10 +1,12 @@
 //! The Win32 and FFI calls behind `blackbox`, the one crate allowed unsafe code.
 //!
 //! It implements the traits `blackbox_core` defines: the sensor sources ([`PdhSource`],
-//! [`NvmlSource`], [`D3dkmtSource`], [`NvmeSource`]), the ring file ([`RingFile`]) and the
-//! timers ([`StopEvent::ticker`]), plus the service dispatcher and installer. Each unsafe item
-//! says why safe code can't do it, and each unsafe block why it holds.
+//! [`NvmlSource`], [`AdlSource`], [`IgclSource`], [`D3dkmtSource`], [`NvmeSource`]), the ring
+//! file ([`RingFile`]) and the timers ([`StopEvent::ticker`]), plus the service dispatcher and
+//! installer. Each unsafe item says why safe code can't do it, and each unsafe block why it
+//! holds.
 
+mod adl_source;
 mod background_mode;
 mod console_stop;
 mod d3dkmt_source;
@@ -19,11 +21,13 @@ mod event_reader;
 mod event_subscription;
 mod file_access;
 mod found;
+mod igcl_source;
 mod library;
 mod local_zone;
 mod log_file;
 mod machine_snapshot;
 mod message_file_error;
+mod narrow;
 mod nvme_source;
 mod nvml_source;
 mod opaque_handle;
@@ -40,6 +44,7 @@ mod unreadable_event;
 mod wide;
 mod win_error;
 
+pub use adl_source::AdlSource;
 pub use background_mode::enter_background_mode;
 pub use console_stop::stop_on_console_events;
 pub use d3dkmt_source::D3dkmtSource;
@@ -53,6 +58,7 @@ pub use event_reader::read_events;
 pub use event_subscription::{EventSubscription, SubscribedEvent, SubscriptionWake};
 pub use file_access::FileAccess;
 pub use found::Found;
+pub use igcl_source::IgclSource;
 pub use local_zone::LocalZone;
 pub use log_file::open_log_file;
 pub use machine_snapshot::{boot_time, take_system_snapshot};

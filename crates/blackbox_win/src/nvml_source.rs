@@ -7,6 +7,7 @@ use blackbox_core::{
 };
 
 use crate::library::Library;
+use crate::narrow;
 use crate::opaque_handle::OpaqueHandle;
 use crate::opened_source::OpenedSource;
 
@@ -398,12 +399,7 @@ impl Nvml {
         if unsafe { (self.api.name)(device.get(), name.as_mut_ptr(), len) } != 0 {
             return "unknown".to_owned();
         }
-        let bytes: Vec<u8> = name
-            .iter()
-            .take_while(|&&character| character != 0)
-            .map(|&character| character.to_ne_bytes()[0])
-            .collect();
-        String::from_utf8_lossy(&bytes).into_owned()
+        narrow::from_narrow(&name)
     }
 
     /// One metric of one GPU, in the channel's unit, or `None` when NVML doesn't answer it.
