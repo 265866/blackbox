@@ -510,7 +510,7 @@ impl Igcl {
         let status = unsafe { init(&raw mut args, &raw mut handle) };
         if status != SUCCESS || handle.is_null() {
             return Err(Unavailable::Absent(format!(
-                "the Intel graphics driver is installed but IGCL found no Intel GPU to open (ctlInit returned {status:#010x})"
+                "IGCL couldn't open an Intel GPU (ctlInit returned {status:#010x}); its driver may be left from a removed or disabled GPU"
             )));
         }
         Ok(Self {

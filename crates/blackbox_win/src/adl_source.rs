@@ -319,7 +319,7 @@ impl Adl {
         let status = unsafe { create(allocate, 1, &raw mut context) };
         if status != OK || context.is_null() {
             return Err(Unavailable::Absent(format!(
-                "the AMD driver is installed but ADL found no AMD GPU to open (ADL2_Main_Control_Create returned {status})"
+                "ADL couldn't open an AMD GPU (ADL2_Main_Control_Create returned {status}); its driver may be left from a removed card"
             )));
         }
         Ok(Self {
