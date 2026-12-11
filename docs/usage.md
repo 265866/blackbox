@@ -31,8 +31,8 @@ The commands are for PowerShell or Command Prompt.
    `Recorder:` says `recording`, and `Newest sample:` is less than a second old.
 
 To stop and remove the service, run `blackbox uninstall` from an elevated prompt. It also
-removes the copy in `%ProgramFiles%\blackbox` and the event log source. The ring and log stay in
-`%ProgramData%\blackbox` until you delete the directory.
+removes the copy in `%ProgramFiles%\blackbox` and the event log source. The ring, log and
+incident database stay in `%ProgramData%\blackbox` until you delete the directory.
 
 ## Record in the foreground
 
