@@ -16,7 +16,8 @@ Sensor monitors show the present, and a log written the usual way waits in the W
 cache for a second or more, which a crash or power loss empties. blackbox writes each quarter
 second straight to the drive, and every block carries a checksum, so after a power loss it keeps
 everything up to the last whole write. It reads only sources that need no driver: no per-core temperatures, board
-voltages or fan headers yet, and nothing from the event log or crash dumps yet. It runs only on
+voltages or fan headers yet. It reads the event log only when you run `blackbox decode`, and no
+crash dumps yet. It names what Windows recorded but doesn't say what caused it. It runs only on
 Windows on x86-64, stores data only on this machine, and sends nothing anywhere.
 
 - **Records in the background.** The `blackbox` service starts with Windows and records into
@@ -28,6 +29,10 @@ Windows on x86-64, stores data only on this machine, and sends nothing anywhere.
   clean-shutdown marker, and when its last sample was taken.
 - **Shows what led up to it.** `blackbox tail` prints any channel as a table, and each value can
   show how long ago it last changed. See [Use blackbox](docs/usage.md#read-the-ring-after-a-crash).
+- **Decodes what Windows recorded.** `blackbox decode` reads WHEA hardware errors, bug checks
+  and unexpected restarts from the System log, decodes each record field by field, and prints a
+  fingerprint to search for, such as `BSOD 0x1A MEMORY_MANAGEMENT 0x9696`. See
+  [Use blackbox](docs/usage.md#decode-what-windows-recorded).
 - **Needs no driver.** Windows performance counters, NVIDIA's NVML, the display kernel and the
   NVMe health log all work without one, and without elevation.
 
@@ -93,7 +98,7 @@ To remove it, run `blackbox uninstall` from an elevated prompt, then delete
 ## Documentation
 
 - [Install](docs/install.md): each release's files, and installing one or building from source.
-- [Use blackbox](docs/usage.md): record, check the recorder, and read the samples before a crash.
+- [Use blackbox](docs/usage.md): record, check the recorder, read the samples before a crash, and decode what Windows recorded.
 - [Verify a release](docs/verifying-releases.md): check that a download came from this repository.
 - [Design](docs/design.md): the goals, the architecture, and the decisions behind them.
 - [Stability](docs/stability.md): what a release can change, and what to read before you upgrade.

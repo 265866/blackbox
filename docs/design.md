@@ -18,9 +18,9 @@ Requirements:
   driver, and a source that fails is retried, never fatal.
 - Run as a Windows service that starts with Windows, and in the foreground for testing.
 
-This version records driverless sources into a disk ring. Event log subscriptions, the ETW
-buffer that lands in crash dumps, the driver-based sensors and the incident database come
-later.
+This version records driverless sources into a disk ring, and decodes on demand the crash
+evidence Windows writes to the System log. Event log subscriptions, the ETW buffer that lands
+in crash dumps, the driver-based sensors and the incident database come later.
 
 ## Architecture
 
@@ -28,8 +28,8 @@ Three crates, each with one job:
 
 | Crate | Owns |
 | --- | --- |
-| `blackbox_core` | The data shapes, the sampling schedule, the recorder's threads, the ring format, its writer and its recovery reader, and the `status` and `tail` reports. It makes no Windows calls, so every part runs in tests against stand-ins. |
-| `blackbox_win` | Every Win32 and FFI call, and the only crate allowed unsafe code: the sensor sources, the ring file, the timers, Ctrl+C, elevation, the data directory's access rights and the service. It implements the traits `blackbox_core` defines. |
+| `blackbox_core` | The data shapes, the sampling schedule, the recorder's threads, the ring format, its writer and its recovery reader, the `status` and `tail` reports, and the crash evidence decoders and fingerprints. It makes no Windows calls, so every part runs in tests against stand-ins. |
+| `blackbox_win` | Every Win32 and FFI call, and the only crate allowed unsafe code: the sensor sources, the ring file, the timers, Ctrl+C, elevation, the data directory's access rights, the service, the event log reader and Windows' message tables. It implements the traits `blackbox_core` defines. |
 | `blackbox` | The command line. It parses arguments and wires the two crates together. |
 
 ### Data shapes
@@ -102,6 +102,69 @@ Recovery reads every block, keeps those whose CRC holds, and takes the highest s
 as the newest. A write torn by a power loss fails its CRC and drops out, leaving the commit
 before it. A new session continues the sequence numbers and records whether the session
 before it wrote the clean-shutdown marker, and when its last sample was taken.
+
+### Decoding crash evidence
+
+`blackbox decode` reads three kinds of events from the System log with `EvtQuery`: every
+WHEA-Logger event, `BugCheck` event 1001 and Kernel-Power event 41. Each event is rendered as
+XML with `EvtRender` and read generically: its provider, ID, time and every field under
+`EventData` or `UserData` by name, so a new manifest version or an extra field changes nothing.
+Its message comes from `EvtFormatMessage` with the provider's metadata. When that fails, as it
+does for a driver whose message file is gone, the event keeps its raw fields and the reason. The
+`Computer` and `Security` parts are never kept.
+
+No table maps a code to a cause. Each code is named by whatever defines it:
+
+| Evidence | Decoded by |
+| --- | --- |
+| WHEA `RawData` | The UEFI Common Platform Error Record layout (UEFI Appendix N) and the Windows SDK's `cper.h`: the header, every section descriptor, and the Processor Generic, IA32/X64 processor, Microsoft `XPF_MCA_SECTION`, platform memory and PCI Express sections. Any other section keeps its type GUID and length. GUID names come from `cperguid.h`. |
+| `MCi_STATUS` | Its architectural bits (`VAL`, `OVER`, `UC`, `EN`, `MISCV`, `ADDRV`, `PCC`), Intel's corrected error count and AMD's `Deferred`, `Poison` and `XEC`, by the Intel SDM and AMD APM. The error code in bits 15:0 is decoded by the SDM's encoding: the simple codes and the TLB, memory controller, cache hierarchy and bus/interconnect classes with their sub-fields. Nothing is looked up per model. |
+| AMD Scalable MCA | `IPID`'s `HardwareID`, `McaType` and `InstanceId` fields, which Windows stores in the MCA section; they name the kind of unit without a per-model table of banks. |
+| `ErrorSource` | `WHEA_ERROR_SOURCE_TYPE` in `wheadef.h`, whose comments are the text Event Viewer shows. |
+| Bug check | `FormatMessageW` on `ntoskrnl.exe`'s message table, loaded from System32 as a data file. The message ID is the bug check code, so the running kernel names its own codes, new ones included. |
+| NTSTATUS | `FormatMessageW` on `ntdll.dll`'s message table, for any bug check parameter that looks like one: 32 bits with both severity bits set. |
+
+Malformed input is an error, never a guess or a panic: a record shorter than its layout, a
+section outside the record, or a count past what the layout holds. The event then shows what is
+known and why the rest isn't.
+
+### Fingerprints
+
+Every decoded event has two strings, built only from values that stay the same each time the
+same failure happens. Addresses, pointers, times, record numbers and APIC IDs never go in.
+
+The **search string** is what people paste into a search, in the order forums write it:
+
+| Event | Search string | Example |
+| --- | --- | --- |
+| WHEA machine check | Provider and ID, error source, error code class, `bank N`, `MCi_STATUS` as Event Viewer shows it, for AMD Scalable MCA the unit's `HardwareID`, `McaType` and `XEC`, vendor, CPU signature | `WHEA-Logger 19 Corrected Machine Check Internal parity error bank 0 MCi_STATUS 0x9000004000010005 GenuineIntel 906ED` |
+| WHEA memory | Provider and ID, error source, `Memory`, the UEFI memory error type | `WHEA-Logger 47 Corrected Platform Error Memory Single-bit ECC` |
+| WHEA PCI Express | Provider and ID, error source, `PCIe`, port type, vendor and device ID, the Advanced Error Reporting status registers that aren't zero | `WHEA-Logger 17 PCI Express Error PCIe RootPort VendorID 0x8086 DeviceID 0x1901 CorrectableErrorStatus 0x00000001` |
+| Other WHEA | Provider and ID, error source, the primary section's type name or GUID | |
+| Bug check | `BSOD`, code, name, and parameter 1 when it fits in 32 bits | `BSOD 0x1A MEMORY_MANAGEMENT 0x9696` |
+| Kernel-Power 41 | The bug check's string when there was one; otherwise `BugcheckCode 0`, then `PowerButtonTimestamp`, `LongPowerButtonPressDetected` and `SleepInProgress` when set | `Kernel-Power 41 BugcheckCode 0 PowerButtonTimestamp` |
+
+Parameter 1 of a bug check is often a subtype, such as `0x9696` for `0x1A` or the exception
+code for `0x7E`, and sometimes an address. A kernel address on x64 always has its top 17 bits
+set, so the 32-bit test keeps every pointer out without a table of what each code's parameters
+mean. Event 1001 and event 41 for one crash give the same strings.
+
+The **grouping key** groups repeats of one failure on this machine. It holds the search
+string's values, as `name=value` parts joined by `|`, with three changes:
+
+- `MCi_STATUS` without the bits that count rather than describe: `OVER`, and on Intel the
+  corrected error count (52:38) and threshold status (54:53). Two reports of the same error
+  then match even when the count differs.
+- The processor's signature and microcode revision, which the search string doesn't need but
+  which tell repeats on one processor from a changed one. The microcode is `unknown` for now:
+  no event decoded so far records the revision that was running when the error happened, and
+  the revision running now may be a later one.
+- For memory and PCI Express errors, where the error is: the node, card and module, or the
+  device's segment, bus, device and function. They locate the part on this machine, so they
+  stay out of the search string.
+
+`blackbox decode` lists each grouping key once at the end, with its count and its first and
+last time.
 
 ## Decisions
 
@@ -210,6 +273,15 @@ registers that source with `%SystemRoot%\System32\netmsg.dll` as its message fil
 `status` and `tail` show each time at the offset from UTC that local time had at that moment,
 converted by Windows from its time zone and its daylight saving rules for that year, so samples
 recorded before a daylight saving change keep their own hour.
+
+### A small XML reader and a JSON writer of its own
+
+`EvtRender` gives named fields only as XML, and `--json` prints the decoded structures. A
+serialization framework would need a derive macro, which trellis allows only after a rule
+change, and an XML crate would add a dependency for one fixed format. The event XML reader
+handles the subset event rendering writes, refuses anything else, and limits nesting so a damaged
+string can't exhaust the stack. The JSON writer prints 64-bit registers as hexadecimal text, since
+JSON readers lose digits of numbers past 2^53.
 
 ### Stable channel ids
 
