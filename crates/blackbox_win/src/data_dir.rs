@@ -168,7 +168,7 @@ const PROTECTED_DIR_SDDL: &str =
 
 /// A protected directory's files: owned by the Administrators group, with the access list the
 /// directory passes on, and nothing else.
-const PROTECTED_FILE_SDDL: &str =
+pub(crate) const PROTECTED_FILE_SDDL: &str =
     "O:BAD:P(A;;FA;;;S-1-5-18)(A;;FA;;;S-1-5-32-544)(A;;0x1200a9;;;S-1-5-32-545)";
 
 /// Opens the file at `path` in the data directory with `open`, refusing it when `check` does,
@@ -243,7 +243,7 @@ fn secure_in_place(path: &Path, sddl: &str) -> Result<Found, DataDirError> {
 ///
 /// Fails when a directory, not a link to one, is at `path`: a file can't be renamed over it, so
 /// it can't be replaced as a file or link can.
-fn is_file_or_link(path: &Path) -> Result<bool, DataDirError> {
+pub(crate) fn is_file_or_link(path: &Path) -> Result<bool, DataDirError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() => Err(DataDirError::NotAFile {
             path: path.to_owned(),
@@ -267,7 +267,7 @@ fn is_file_or_link(path: &Path) -> Result<bool, DataDirError> {
 /// means a file it can't trust, such as one whose access list leaves SYSTEM out. A link to a
 /// directory refuses the open too, since it isn't opened as a directory; it can only point
 /// elsewhere, so it is never kept. Either is replaced.
-fn is_trusted_link_owner(path: &Path) -> Result<bool, DataDirError> {
+pub(crate) fn is_trusted_link_owner(path: &Path) -> Result<bool, DataDirError> {
     use std::os::windows::fs::OpenOptionsExt as _;
 
     let opened = OpenOptions::new()
@@ -303,7 +303,7 @@ fn create_if_missing(path: &Path, sddl: &str) -> Result<(), DataDirError> {
 /// The new file is created under a name no one can have taken first, and renamed over `path`
 /// through its handle with POSIX semantics, so the old file loses its name even while others
 /// hold it open, and their handles keep working on a file no one can open again.
-fn replace_with_new(path: &Path, sddl: &str) -> Result<(), DataDirError> {
+pub(crate) fn replace_with_new(path: &Path, sddl: &str) -> Result<(), DataDirError> {
     use std::hash::{BuildHasher as _, RandomState};
 
     let io_error = |source| DataDirError::Io {
@@ -723,7 +723,7 @@ mod tests {
     use crate::file_access::FileAccess;
     use crate::found::Found;
     use crate::win_error::WinError;
-    use crate::{log_file, wide};
+    use crate::{database_file, log_file, wide};
 
     /// The volume and the file on it that a handle refers to, which no other file shares while
     /// this one exists.
@@ -1177,6 +1177,43 @@ mod tests {
             }
         }
         drop(planter);
+        fs::remove_dir_all(&dir).expect("the test directory should be removable");
+    }
+
+    #[test]
+    fn a_planted_database_journal_is_replaced_or_the_database_refused() {
+        let Planted { dir, file } = planted("planted-journal");
+        let journal = dir.join("blackbox.db-journal");
+        fs::rename(&file, &journal).expect("planted as the database's journal");
+        let prepared =
+            database_file::prepare_database_file(&dir.join("blackbox.db"), FileAccess::Protected);
+        match Elevation::current().expect("the token is readable") {
+            Elevation::Elevated => {
+                assert_eq!(
+                    prepared.expect("an administrator may replace the journal"),
+                    Found::Replaced,
+                    "an untrusted journal is not reused"
+                );
+                assert_eq!(
+                    contents(&journal),
+                    "",
+                    "an empty journal is no journal to replay"
+                );
+                assert_eq!(
+                    super::owner_sid(&journal).expect("readable"),
+                    "S-1-5-32-544",
+                    "the Administrators group owns it"
+                );
+            }
+            Elevation::Limited => {
+                prepared.expect_err("a user can't give the database to administrators");
+                assert_eq!(
+                    contents(&journal),
+                    "planted\n",
+                    "the journal is left as it was"
+                );
+            }
+        }
         fs::remove_dir_all(&dir).expect("the test directory should be removable");
     }
 

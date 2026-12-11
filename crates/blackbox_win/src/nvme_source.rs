@@ -228,6 +228,21 @@ union DescriptorBuffer {
 
 /// The drive's product name.
 fn product(file: &File) -> Option<String> {
+    identity(file)?.product
+}
+
+/// A drive's model and firmware revision, from its device descriptor. The serial number,
+/// which identifies the part, is left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DriveIdentity {
+    /// The product name, such as `WD_BLACK SN770 2TB`.
+    pub(crate) product: Option<String>,
+    /// The firmware revision.
+    pub(crate) revision: Option<String>,
+}
+
+/// The model and firmware revision of the drive open as `file`, which needs no access rights.
+pub(crate) fn identity(file: &File) -> Option<DriveIdentity> {
     let mut buffer = DescriptorBuffer {
         reply: [0; DESCRIPTOR_BUFFER_LEN],
     };
@@ -242,16 +257,21 @@ fn product(file: &File) -> Option<String> {
         size_of_val(&buffer),
     )?;
     let reply = descriptor_reply(&buffer).get(..returned)?;
-    let field = offset_of!(STORAGE_DEVICE_DESCRIPTOR, ProductIdOffset);
-    let offset = u32::from_le_bytes(reply.get(field..field + 4)?.try_into().ok()?);
-    let offset = usize::try_from(offset).ok().filter(|&offset| offset != 0)?;
-    let text = reply.get(offset..)?;
-    let end = text
-        .iter()
-        .position(|&byte| byte == 0)
-        .unwrap_or(text.len());
-    let product = String::from_utf8_lossy(&text[..end]).trim().to_owned();
-    (!product.is_empty()).then_some(product)
+    let text_at = |field: usize| -> Option<String> {
+        let offset = u32::from_le_bytes(reply.get(field..field + 4)?.try_into().ok()?);
+        let offset = usize::try_from(offset).ok().filter(|&offset| offset != 0)?;
+        let text = reply.get(offset..)?;
+        let end = text
+            .iter()
+            .position(|&byte| byte == 0)
+            .unwrap_or(text.len());
+        let value = String::from_utf8_lossy(&text[..end]).trim().to_owned();
+        (!value.is_empty()).then_some(value)
+    };
+    Some(DriveIdentity {
+        product: text_at(offset_of!(STORAGE_DEVICE_DESCRIPTOR, ProductIdOffset)),
+        revision: text_at(offset_of!(STORAGE_DEVICE_DESCRIPTOR, ProductRevisionOffset)),
+    })
 }
 
 /// The bytes the driver wrote over the query in `buffer`. They are read as bytes, not as a
