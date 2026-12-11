@@ -33,12 +33,6 @@ impl Guid {
             data4,
         }
     }
-
-    /// Whether every byte is zero, which CPER uses for a GUID that isn't given.
-    #[must_use]
-    pub fn is_nil(&self) -> bool {
-        *self == Self::from_bytes([0; 16])
-    }
 }
 
 impl Display for Guid {
@@ -82,7 +76,5 @@ mod tests {
             ),
             "the same GUID from its fields"
         );
-        assert!(!guid.is_nil(), "not nil");
-        assert!(Guid::from_bytes([0; 16]).is_nil(), "nil");
     }
 }

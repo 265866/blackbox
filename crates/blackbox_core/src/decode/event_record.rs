@@ -1,7 +1,7 @@
+use roxmltree::{Document, Error as XmlError, Node};
+
 use crate::decode::hex_bytes;
-use crate::decode::json::{Json, JsonObject};
-use crate::decode::xml_element::{XmlElement, XmlError};
-use crate::utc_micros::{UtcMicros, UtcOffset};
+use crate::utc_micros::UtcMicros;
 
 /// A Windows event as `EvtRender` writes it, kept generically: the provider, ID and time, and
 /// every field by its name, so an event from any provider or manifest version reads the same
@@ -53,10 +53,10 @@ pub enum EventMessage {
 
 /// Why rendered event XML couldn't be read as an event.
 #[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EventXmlError {
-    /// The text isn't XML this reads.
-    #[error(transparent)]
+    /// The text isn't well-formed XML.
+    #[error("the event XML is not well formed: {0}")]
     Xml(#[from] XmlError),
     /// A part every event has is missing or not a number.
     #[error("the event XML has no valid {part}")]
@@ -74,14 +74,12 @@ impl EventRecord {
     /// Returns an error when `xml` isn't well formed or lacks the provider, ID, time or record
     /// number.
     pub fn from_xml(xml: &str, message: EventMessage) -> Result<Self, EventXmlError> {
-        let root = XmlElement::parse(xml)?;
-        let system = root
-            .child("System")
-            .ok_or(EventXmlError::Missing { part: "System" })?;
+        let document = Document::parse(xml)?;
+        let root = document.root_element();
+        let system = child(root, "System").ok_or(EventXmlError::Missing { part: "System" })?;
         let text_of = |name: &'static str| -> Result<String, EventXmlError> {
-            system
-                .child(name)
-                .map(XmlElement::text)
+            child(system, name)
+                .map(text)
                 .ok_or(EventXmlError::Missing { part: name })
         };
         let number_of = |name: &'static str| -> Result<u64, EventXmlError> {
@@ -90,8 +88,7 @@ impl EventRecord {
                 .parse()
                 .map_err(|_| EventXmlError::Missing { part: name })
         };
-        let provider = system
-            .child("Provider")
+        let provider = child(system, "Provider")
             .and_then(|provider| {
                 provider
                     .attribute("Name")
@@ -99,24 +96,22 @@ impl EventRecord {
             })
             .ok_or(EventXmlError::Missing { part: "Provider" })?
             .to_owned();
-        let time = system
-            .child("TimeCreated")
+        let time = child(system, "TimeCreated")
             .and_then(|created| created.attribute("SystemTime"))
             .and_then(UtcMicros::parse_utc)
             .ok_or(EventXmlError::Missing {
                 part: "TimeCreated",
             })?;
         let small = |name: &'static str| -> Result<u8, EventXmlError> {
-            match system.child(name) {
+            match child(system, name) {
                 None => Ok(0),
-                Some(element) => element
-                    .text()
+                Some(element) => text(element)
                     .trim()
                     .parse()
                     .map_err(|_| EventXmlError::Missing { part: name }),
             }
         };
-        let payload = Payload::read(&root);
+        let payload = Payload::read(root);
         Ok(Self {
             provider,
             event_id: u32::try_from(number_of("EventID")?)
@@ -124,9 +119,7 @@ impl EventRecord {
             version: small("Version")?,
             level: small("Level")?,
             time,
-            channel: system
-                .child("Channel")
-                .map_or_else(String::new, XmlElement::text),
+            channel: child(system, "Channel").map_or_else(String::new, text),
             record_id: number_of("EventRecordID")?,
             fields: payload.fields,
             binary: payload.binary,
@@ -142,46 +135,6 @@ impl EventRecord {
             .find(|field| field.name.as_deref() == Some(name))
             .map(|field| field.value.as_str())
     }
-
-    /// The event as JSON: everything kept, and the message.
-    #[must_use]
-    pub fn to_json(&self) -> Json {
-        let message = match &self.message {
-            EventMessage::Text(text) => JsonObject::new().with("text", Json::text(text)),
-            EventMessage::Unavailable(reason) => {
-                JsonObject::new().with("unavailable", Json::text(reason))
-            }
-        };
-        JsonObject::new()
-            .with("provider", Json::text(&self.provider))
-            .with("event_id", Json::number(u64::from(self.event_id)))
-            .with("version", Json::number(u64::from(self.version)))
-            .with("level", Json::number(u64::from(self.level)))
-            .with(
-                "time_utc",
-                Json::text(&self.time.local(UtcOffset::UTC).to_string()),
-            )
-            .with("time_utc_micros", Json::signed(self.time.micros()))
-            .with("channel", Json::text(&self.channel))
-            .with("record_id", Json::number(self.record_id))
-            .with(
-                "fields",
-                Json::array(&self.fields, |field| {
-                    JsonObject::new()
-                        .with("name", Json::optional(field.name.as_deref(), Json::text))
-                        .with("value", Json::text(&field.value))
-                        .build()
-                }),
-            )
-            .with(
-                "binary",
-                Json::optional(self.binary.as_deref(), |bytes| {
-                    Json::text(&hex_bytes::hex_bytes(bytes))
-                }),
-            )
-            .with("message", message.build())
-            .build()
-    }
 }
 
 /// What an event carries besides its `System` part.
@@ -193,35 +146,50 @@ struct Payload {
 impl Payload {
     /// The fields under `EventData`, or under the one element inside `UserData`, and the bytes
     /// of a `<Binary>` element.
-    fn read(root: &XmlElement) -> Self {
+    fn read(root: Node<'_, '_>) -> Self {
         let mut payload = Self {
             fields: Vec::new(),
             binary: None,
         };
-        let container = root.child("EventData").or_else(|| {
-            root.child("UserData")
-                .and_then(|data| data.elements().next())
+        let container = child(root, "EventData").or_else(|| {
+            child(root, "UserData").and_then(|data| data.children().find(Node::is_element))
         });
         let Some(container) = container else {
             return payload;
         };
-        for element in container.elements() {
-            if element.name == "Binary" {
-                payload.binary = hex_bytes::from_hex(element.text().trim());
+        let elements = container.children().filter(Node::is_element);
+        for element in elements {
+            let name = element.tag_name().name();
+            if name == "Binary" {
+                payload.binary = hex_bytes::from_hex(text(element).trim());
             } else {
-                let name = if element.name == "Data" {
+                let name = if name == "Data" {
                     element.attribute("Name").map(str::to_owned)
                 } else {
-                    Some(element.name.clone())
+                    Some(name.to_owned())
                 };
                 payload.fields.push(EventField {
                     name,
-                    value: element.text(),
+                    value: text(element),
                 });
             }
         }
         payload
     }
+}
+
+/// The first child element of `node` with the local name `name`.
+fn child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Option<Node<'a, 'input>> {
+    node.children()
+        .find(|child| child.is_element() && child.tag_name().name() == name)
+}
+
+/// The text directly inside `node`, CDATA included, joined.
+fn text(node: Node<'_, '_>) -> String {
+    node.children()
+        .filter(Node::is_text)
+        .filter_map(|child| child.text())
+        .collect()
 }
 
 #[cfg(test)]
@@ -259,10 +227,10 @@ mod tests {
             Some("43504552"),
             "binary data as hex"
         );
-        assert_eq!(event.field("Computer"), None, "the computer isn't a field");
-        assert!(
-            !event.to_json().to_string().contains("example-pc"),
-            "the computer name is dropped"
+        assert_eq!(
+            event.field("Computer"),
+            None,
+            "the computer name isn't kept"
         );
     }
 
@@ -301,9 +269,50 @@ mod tests {
             }),
             "no time"
         );
-        assert!(
-            EventRecord::from_xml("<Event>", EventMessage::Unavailable(String::new())).is_err(),
-            "not XML"
+        for text in [
+            "",
+            "<Event>",
+            "<Event></System>",
+            "<Event a=1/>",
+            "<Event>&bogus;</Event>",
+            "<Event/><Event/>",
+            "<!DOCTYPE Event [<!ENTITY x 'y'>]><Event/>",
+        ] {
+            assert!(
+                matches!(
+                    EventRecord::from_xml(text, EventMessage::Unavailable(String::new())),
+                    Err(EventXmlError::Xml(_))
+                ),
+                "{text:?} is not well-formed event XML"
+            );
+        }
+    }
+
+    #[test]
+    fn entities_character_references_and_cdata_are_resolved() {
+        let xml = "<?xml version='1.0'?><!-- c --><Event><System>\
+            <Provider Name='A &amp; B'/><EventID>1</EventID>\
+            <TimeCreated SystemTime='2026-12-09T08:31:00Z'/><EventRecordID>7</EventRecordID>\
+            </System><EventData><Data Name='x'>&lt;1&#x41;&#66;&gt;</Data>\
+            <Data Name='y'><![CDATA[<raw>]]></Data></EventData></Event>";
+        let event =
+            EventRecord::from_xml(xml, EventMessage::Unavailable(String::new())).expect("valid");
+        assert_eq!(event.provider, "A & B", "an entity in an attribute");
+        assert_eq!(event.field("x"), Some("<1AB>"), "entities in text");
+        assert_eq!(event.field("y"), Some("<raw>"), "CDATA");
+    }
+
+    #[test]
+    fn deep_nesting_reads_without_overflowing_the_stack() {
+        let text = format!(
+            "<Event><System><Provider Name='P'/><EventID>1</EventID>\
+             <TimeCreated SystemTime='2026-12-09T08:31:00Z'/><EventRecordID>7</EventRecordID>\
+             </System><EventData><Data Name='deep'>{}{}</Data></EventData></Event>",
+            "<a>".repeat(100_000),
+            "</a>".repeat(100_000)
         );
+        let event = EventRecord::from_xml(&text, EventMessage::Unavailable(String::new()))
+            .expect("100,000 levels parse without recursion");
+        assert_eq!(event.field("deep"), Some(""), "no text directly inside");
     }
 }

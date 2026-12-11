@@ -74,7 +74,12 @@ fn event(provider: &str, event_id: u32, fields: &[[&str; 2]]) -> EventRecord {
 
 /// A WHEA-Logger event with `event_id`, `ErrorSource` and `record` as its `RawData`.
 fn whea_event(event_id: u32, error_source: &str, record: &[u8]) -> EventRecord {
-    let raw = hex_bytes::hex_bytes(record).to_uppercase();
+    use std::fmt::Write as _;
+
+    let mut raw = String::new();
+    for byte in record {
+        write!(raw, "{byte:02X}").expect("a String takes any text");
+    }
     event(
         WHEA,
         event_id,
@@ -164,25 +169,9 @@ fn processor_generic(cpu_version: u64, processor_id: u64) -> Vec<u8> {
 fn the_real_record_decodes_section_by_section() {
     let record = CperRecord::parse(&real_record()).expect("the real record decodes");
     let header = &record.header;
-    assert_eq!(header.revision, 0x0210, "revision");
     assert_eq!(header.severity, CperSeverity::Corrected, "severity 2");
     assert_eq!(header.record_length, 1903, "length");
-    assert_eq!(
-        header.timestamp.map(|stamp| stamp.to_string()).as_deref(),
-        Some("2026-12-08 05:13:34"),
-        "the record's UTC time"
-    );
-    assert_eq!(header.platform_id, None, "PlatformID not valid");
-    assert_eq!(
-        guid_name::creator(&header.creator_id),
-        Some("WHEA_RECORD_CREATOR"),
-        "creator"
-    );
-    assert_eq!(
-        guid_name::notify_type(&header.notification_type),
-        Some("CMCI_NOTIFY_TYPE"),
-        "corrected machine check interrupt"
-    );
+    assert_eq!(header.section_count, 4, "four sections");
     let names: Vec<Option<&str>> = record
         .sections
         .iter()
@@ -212,29 +201,26 @@ fn the_real_record_decodes_section_by_section() {
         Some("906ED"),
         "CPUVersion"
     );
-    assert_eq!(generic.processor_id, Some(7), "APIC ID");
-    assert_eq!(generic.instruction_set, Some(2), "X64");
     assert_eq!(
-        generic.error_type_names(),
-        ["micro-architectural"],
+        generic.error_type_name().as_deref(),
+        Some("Micro-Architectural Error"),
         "ErrorType 8"
     );
 
-    let SectionBody::XpfProcessor(xpf) = &record.sections[1].body else {
-        panic!("section 1 is the IA32/X64 section");
-    };
-    assert_eq!(xpf.local_apic_id, Some(7), "LocalAPICId");
-    assert!(xpf.proc_info.is_empty(), "no error information structures");
+    assert_eq!(
+        record.sections[1].body,
+        SectionBody::Undecoded {
+            length: 64,
+            error: None
+        },
+        "the IA32/X64 section keeps its type name and length"
+    );
 
     let mca = record.xpf_mca().expect("XPF_MCA_SECTION");
-    assert_eq!(mca.version_number, 4, "version 4");
     assert_eq!(mca.cpu_vendor, CpuVendor::Intel, "Intel");
-    assert_eq!(mca.processor_number, 7, "processor 7");
     assert_eq!(mca.bank_number, 0, "bank 0");
     assert_eq!(mca.status.raw(), 0x9000_0040_0001_0005, "MCi_STATUS");
     assert_eq!(mca.apic_id, 7, "APIC ID 7, as Event Viewer says");
-    assert_eq!(mca.address, 0, "no address");
-    assert!(mca.extra_banks.is_empty(), "ExBankCount 0");
     assert_eq!(mca.smca_ipid(), None, "no IPID on Intel");
     assert_eq!(
         mca.status.error_code(),
@@ -249,7 +235,10 @@ fn the_real_record_decodes_section_by_section() {
 
     assert_eq!(
         record.sections[3].body,
-        SectionBody::Undecoded { length: 0x27 },
+        SectionBody::Undecoded {
+            length: 0x27,
+            error: None
+        },
         "the recovery section keeps its length"
     );
 }
@@ -260,7 +249,7 @@ fn the_real_event_gives_the_documented_fingerprint() {
     assert_eq!(
         decoded.fingerprint.search,
         "WHEA-Logger 19 Corrected Machine Check Internal parity error bank 0 MCi_STATUS \
-         0x9000004000010005 GenuineIntel 906ED",
+         0x9000000000010005 GenuineIntel 906ED",
         "search string"
     );
     assert_eq!(
@@ -276,9 +265,15 @@ fn the_real_event_gives_the_documented_fingerprint() {
         "summary"
     );
     let json = decoded.to_json().to_string();
+    for part in [
+        "\"error_code\": \"Internal parity error\"",
+        "\"sections\": [\n          \"PROCESSOR_GENERIC_ERROR_SECTION\"",
+    ] {
+        assert!(json.contains(part), "{part} in {json}");
+    }
     assert!(
-        json.contains("\"MCACOD_decoded\": \"Internal parity error\""),
-        "{json}"
+        !json.contains("43504552"),
+        "the record's raw bytes, which can identify the machine, stay out: {json}"
     );
 }
 
@@ -293,9 +288,14 @@ fn the_same_error_on_another_core_or_with_a_higher_count_groups_together() {
         first.fingerprint.grouping_key, second.fingerprint.grouping_key,
         "APIC ID and corrected count are left out of the key"
     );
-    assert_ne!(
+    assert_eq!(
         first.fingerprint.search, second.fingerprint.search,
-        "the search keeps MCi_STATUS as Event Viewer shows it"
+        "the search holds MCi_STATUS without the count, so repeats search the same"
+    );
+    assert_ne!(
+        first.summary(),
+        second.summary(),
+        "the summary keeps MCi_STATUS as Event Viewer shows it"
     );
 }
 
@@ -322,7 +322,7 @@ fn an_event_without_a_record_falls_back_to_its_fields() {
         decoded.fingerprint.search,
         "WHEA-Logger 19 Corrected Machine Check Internal parity error bank 0 MCi_STATUS \
          0x9000004000010005",
-        "no vendor or signature without the record"
+        "no vendor without the record, so the count bits can't be told apart"
     );
 }
 
@@ -375,6 +375,42 @@ fn an_amd_smca_record_names_its_unit_type_and_xec() {
 }
 
 #[test]
+fn an_amd_smca_error_reported_by_another_core_groups_and_searches_the_same() {
+    let ipid = 0x0007_00b0_0000_0000;
+    let core_id_valid = 1 << 56;
+    let decode_with_core = |core: u64| {
+        let status = 0x9c20_4000_0004_0135 | core_id_valid | core << 32;
+        let bytes = record(
+            2,
+            &[Section {
+                guid: guid_name::XPF_MCA,
+                body: xpf_mca(2, 6, status, 9, &[ipid, 0]),
+            }],
+        );
+        DecodedEvent::decode(whea_event(19, "1", &bytes), &NoMessages)
+    };
+    let core_3 = decode_with_core(3);
+    let core_5 = decode_with_core(5);
+    assert_eq!(
+        core_3.fingerprint, core_5.fingerprint,
+        "ErrCoreId says which core reported, not what failed"
+    );
+    assert!(
+        core_3
+            .fingerprint
+            .search
+            .contains("MCi_STATUS 0x9C20400000040135"),
+        "ErrCoreIdVal and ErrCoreId cleared: {}",
+        core_3.fingerprint.search
+    );
+    assert_ne!(
+        core_3.summary(),
+        core_5.summary(),
+        "the summary keeps the register as it was"
+    );
+}
+
+#[test]
 fn an_uncorrected_status_with_pcc_reads_as_fatal() {
     let bytes = record(
         1,
@@ -387,7 +423,7 @@ fn an_uncorrected_status_with_pcc_reads_as_fatal() {
     let Evidence::Whea(whea) = &decoded.evidence else {
         panic!("a WHEA event");
     };
-    let record = whea.decoded_record().expect("decodes");
+    let record = whea.record.decoded().expect("decodes");
     assert_eq!(record.header.severity, CperSeverity::Fatal, "fatal record");
     let check = whea.machine_check.expect("a machine check");
     assert_eq!(
@@ -408,6 +444,74 @@ fn an_uncorrected_status_with_pcc_reads_as_fatal() {
         ),
         "{}",
         decoded.summary()
+    );
+}
+
+/// A Processor Generic section body giving `ErrorType`, `Operation` and `Level`.
+fn processor_generic_error(error_type: u8, operation: u8, level: u8) -> Vec<u8> {
+    let mut body = vec![0; 192];
+    body[..8].copy_from_slice(&((1_u64 << 2) | (1 << 3) | (1 << 5)).to_le_bytes());
+    body[10] = error_type;
+    body[11] = operation;
+    body[13] = level;
+    body
+}
+
+#[test]
+fn firmware_first_processor_errors_of_different_types_stay_apart() {
+    let decode = |error_type: u8| {
+        let bytes = record(
+            1,
+            &[Section {
+                guid: guid_name::PROCESSOR_GENERIC,
+                body: processor_generic_error(error_type, 1, 2),
+            }],
+        );
+        DecodedEvent::decode(whea_event(18, "8", &bytes), &NoMessages)
+    };
+    let cache = decode(0x01);
+    let bus = decode(0x04);
+    assert_eq!(
+        cache.fingerprint.search,
+        "WHEA-Logger 18 SCI-based generic error source PROCESSOR_GENERIC_ERROR_SECTION Cache \
+         Error Data Read Level 2",
+        "the type, operation and level by their UEFI names"
+    );
+    assert_eq!(
+        cache.fingerprint.grouping_key,
+        "WHEA-Logger|18|source=8|section=PROCESSOR_GENERIC_ERROR_SECTION|\
+         processor_error=Cache Error/Data Read/Level 2|cpu=unknown|microcode=unknown",
+        "grouping key"
+    );
+    assert_ne!(
+        cache.fingerprint.grouping_key, bus.fingerprint.grouping_key,
+        "a cache error and a bus error are different failures"
+    );
+    assert!(
+        bus.fingerprint.search.contains("Bus Error"),
+        "{}",
+        bus.fingerprint.search
+    );
+    assert!(
+        bus.summary().ends_with(": Bus Error, Data Read, Level 2"),
+        "{}",
+        bus.summary()
+    );
+    let unset = record(
+        1,
+        &[Section {
+            guid: guid_name::PROCESSOR_GENERIC,
+            body: vec![0; 192],
+        }],
+    );
+    let unset = DecodedEvent::decode(whea_event(18, "8", &unset), &NoMessages);
+    assert!(
+        unset
+            .fingerprint
+            .search
+            .ends_with("PROCESSOR_GENERIC_ERROR_SECTION"),
+        "fields whose validation bits are clear stay out: {}",
+        unset.fingerprint.search
     );
 }
 
@@ -439,10 +543,12 @@ fn a_pcie_section_decodes_its_device_and_error_status() {
     let id = pcie.device_id.expect("device id");
     assert_eq!(id.vendor_id, 0x8086, "vendor");
     assert_eq!(id.device_id, 0x1901, "device");
-    assert_eq!(id.class_code, 0x06_0400, "a PCI bridge");
     assert_eq!(id.device_number, 1, "device 1");
-    assert_eq!(id.secondary_bus_number, 1, "secondary bus");
-    assert!(pcie.device_serial_number_valid, "the serial is given");
+    assert_eq!(
+        id.to_string(),
+        "8086:1901 at 0000:00:01.0",
+        "IDs and location"
+    );
     let decoded = DecodedEvent::decode(whea_event(17, "4", &bytes), &NoMessages);
     assert_eq!(
         decoded.fingerprint.search,
@@ -450,10 +556,17 @@ fn a_pcie_section_decodes_its_device_and_error_status() {
          CorrectableErrorStatus 0x00000001",
         "search"
     );
-    let json = decoded.to_json().to_string();
     assert!(
-        !json.contains("0123456789abcdef") && !json.contains("81985529216486895"),
-        "the serial number stays out of the output"
+        !decoded
+            .summary()
+            .to_lowercase()
+            .contains("0123456789abcdef"),
+        "the serial number stays out of the summary"
+    );
+    let json = decoded.to_json().to_string().to_lowercase();
+    assert!(
+        !json.contains("efcdab8967452301") && !json.contains("0123456789abcdef"),
+        "the serial number stays out of the JSON, as docs/usage.md says: {json}"
     );
 }
 
@@ -497,7 +610,10 @@ fn an_unknown_section_type_is_kept_as_guid_and_length() {
     let parsed = CperRecord::parse(&bytes).expect("an unknown section is no error");
     assert_eq!(
         parsed.sections[0].body,
-        SectionBody::Undecoded { length: 40 },
+        SectionBody::Undecoded {
+            length: 40,
+            error: None
+        },
         "length kept"
     );
     assert_eq!(
@@ -564,50 +680,12 @@ fn damaged_records_are_errors_not_panics() {
         ),
         "a section past the end"
     );
-    let mut banks = good.clone();
-    banks[0x2a0 + 292..0x2a0 + 296].copy_from_slice(&33_u32.to_le_bytes());
-    assert!(
-        matches!(
-            CperRecord::parse(&banks),
-            Err(CperError::Count {
-                field: "ExBankCount",
-                ..
-            })
-        ),
-        "33 extra banks"
-    );
-    let mut registers = good.clone();
-    registers[0x2a0 + 64..0x2a0 + 68].copy_from_slice(&25_u32.to_le_bytes());
-    assert!(
-        matches!(
-            CperRecord::parse(&registers),
-            Err(CperError::Count {
-                field: "ExtendedRegisterCount",
-                ..
-            })
-        ),
-        "25 extended registers"
-    );
-    let mut short_mca = good.clone();
-    short_mca[128 + 2 * 72 + 4..128 + 2 * 72 + 8].copy_from_slice(&100_u32.to_le_bytes());
-    assert!(
-        matches!(
-            CperRecord::parse(&short_mca),
-            Err(CperError::Truncated {
-                part: "XPF_MCA_SECTION",
-                ..
-            })
-        ),
-        "an MCA section cut to 100 bytes"
-    );
     for index in 0..good.len() {
         for value in [0x00, 0xff, 0x80] {
             let mut damaged = good.clone();
             damaged[index] = value;
-            let parsed = CperRecord::parse(&damaged);
-            if let Ok(record) = parsed {
-                assert!(!record.to_json().to_string().is_empty(), "byte {index}");
-            }
+            let decoded = DecodedEvent::decode(whea_event(19, "1", &damaged), &NoMessages);
+            assert!(!decoded.to_json().to_string().is_empty(), "byte {index}");
         }
     }
 }
@@ -844,5 +922,102 @@ fn the_report_lists_events_then_groups() {
     assert!(
         report.ends_with("BSOD 0x1A MEMORY_MANAGEMENT 0x9696\n"),
         "{report}"
+    );
+}
+
+/// The real record with one more section, `body` of type `guid`, after its own four.
+fn real_record_with_extra_section(guid: &str, body: &[u8]) -> Vec<u8> {
+    let real = real_record();
+    let old_count = usize::from(u16::from_le_bytes([real[10], real[11]]));
+    let descriptors_end = 128 + 72 * old_count;
+    let shift = u32::try_from(72 + body.len()).expect("small");
+    let mut bytes = real[..descriptors_end].to_vec();
+    bytes[10..12].copy_from_slice(&u16::try_from(old_count + 1).expect("few").to_le_bytes());
+    let length = u32::from_le_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]) + shift;
+    bytes[20..24].copy_from_slice(&length.to_le_bytes());
+    for index in 0..old_count {
+        let at = 128 + 72 * index;
+        let offset = u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+        bytes[at..at + 4].copy_from_slice(&(offset + 72).to_le_bytes());
+    }
+    let mut descriptor = vec![0; 72];
+    let extra_offset = u32::try_from(real.len() + 72).expect("small");
+    descriptor[..4].copy_from_slice(&extra_offset.to_le_bytes());
+    descriptor[4..8].copy_from_slice(&u32::try_from(body.len()).expect("small").to_le_bytes());
+    descriptor[16..32].copy_from_slice(&guid_bytes(guid));
+    bytes.extend_from_slice(&descriptor);
+    bytes.extend_from_slice(&real[descriptors_end..]);
+    bytes.extend_from_slice(body);
+    bytes
+}
+
+#[test]
+fn a_short_section_is_left_undecoded_and_the_others_still_decode() {
+    let bytes = real_record_with_extra_section(guid_name::MEMORY, &[0; 20]);
+    let record = CperRecord::parse(&bytes).expect("one short section doesn't reject the record");
+    assert_eq!(
+        record.sections.len(),
+        5,
+        "the four real sections and the short one"
+    );
+    assert_eq!(
+        record.sections[4].body,
+        SectionBody::Undecoded {
+            length: 20,
+            error: Some(CperError::Truncated {
+                part: "MEMORY_ERROR_SECTION",
+                needed: 73,
+                len: 20
+            })
+        },
+        "the short section keeps its error"
+    );
+    assert_eq!(
+        record.xpf_mca().map(|mca| mca.status.raw()),
+        Some(0x9000_0040_0001_0005),
+        "the machine check still decodes"
+    );
+    let decoded = DecodedEvent::decode(whea_event(19, "1", &bytes), &NoMessages);
+    let real = DecodedEvent::decode(whea_event(19, "1", &real_record()), &NoMessages);
+    assert_eq!(
+        decoded.fingerprint, real.fingerprint,
+        "the fingerprint comes from the sections that decoded"
+    );
+    assert!(
+        decoded.summary().ends_with(
+            "; not decoded: MEMORY_ERROR_SECTION: the CPER MEMORY_ERROR_SECTION needs 73 bytes \
+             but has 20"
+        ),
+        "{}",
+        decoded.summary()
+    );
+    assert!(
+        decoded
+            .to_json()
+            .to_string()
+            .contains("\"section_errors\": [\n          \"MEMORY_ERROR_SECTION: the CPER"),
+        "{}",
+        decoded.to_json()
+    );
+
+    let mut short_mca = real_record();
+    short_mca[128 + 2 * 72 + 4..128 + 2 * 72 + 8].copy_from_slice(&100_u32.to_le_bytes());
+    let record = CperRecord::parse(&short_mca).expect("an MCA section cut to 100 bytes");
+    assert!(
+        matches!(
+            record.sections[2].body,
+            SectionBody::Undecoded {
+                error: Some(CperError::Truncated {
+                    part: "XPF_MCA_SECTION",
+                    ..
+                }),
+                ..
+            }
+        ),
+        "the MCA section is undecoded"
+    );
+    assert!(
+        record.processor_generic().is_some(),
+        "Processor Generic still decodes"
     );
 }

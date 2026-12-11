@@ -5,9 +5,9 @@ use std::fmt::{self, Display, Formatter};
 /// same encoding for these bits.
 ///
 /// The simple codes are exact values. A compound code names a class (TLB, memory controller,
-/// cache hierarchy, bus and interconnect) and sub-fields, each named by the SDM's own mnemonic.
-/// Bit 12 of a compound code is the correction report filtering bit, which leaves the class
-/// unchanged.
+/// cache hierarchy, extended memory, bus and interconnect) and sub-fields, each named by the
+/// SDM's own mnemonic. Bit 12 of a compound code is the correction report filtering bit, which
+/// leaves the class unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McaErrorCode {
     /// `0000 0000 0000 0000`: no error has been reported to this bank.
@@ -45,6 +45,13 @@ pub enum McaErrorCode {
     },
     /// `000F 0000 1MMM CCCC`: a memory controller error.
     MemoryController {
+        /// `MMM`, the memory transaction.
+        operation: u8,
+        /// `CCCC`, the channel; 15 means not specified.
+        channel: u8,
+    },
+    /// `000F 0010 1MMM CCCC`: an extended memory error, such as one in memory used as a cache.
+    ExtendedMemory {
         /// `MMM`, the memory transaction.
         operation: u8,
         /// `CCCC`, the channel; 15 means not specified.
@@ -119,6 +126,11 @@ impl McaErrorCode {
                 operation: low_bits(compound, 4, 3),
                 channel: low_bits(compound, 0, 4),
             }
+        } else if compound & 0xff80 == 0x0280 {
+            Self::ExtendedMemory {
+                operation: low_bits(compound, 4, 3),
+                channel: low_bits(compound, 0, 4),
+            }
         } else if compound & 0xfff0 == 0x0010 {
             Self::Tlb { transaction, level }
         } else if compound & 0xfffc == 0x000c {
@@ -146,6 +158,7 @@ impl McaErrorCode {
             Self::GenericCacheHierarchy { .. } => "Generic cache hierarchy error".to_owned(),
             Self::Tlb { .. } => "TLB error".to_owned(),
             Self::MemoryController { .. } => "Memory controller error".to_owned(),
+            Self::ExtendedMemory { .. } => "Extended memory error".to_owned(),
             Self::CacheHierarchy { .. } => "Cache hierarchy error".to_owned(),
             Self::BusInterconnect { .. } => "Bus/interconnect error".to_owned(),
             Self::Other(code) => format!("MCA error code {code:#06x}"),
@@ -166,7 +179,8 @@ impl Display for McaErrorCode {
                 level_name(level),
                 transaction_name(transaction)
             ),
-            Self::MemoryController { operation, channel } => {
+            Self::MemoryController { operation, channel }
+            | Self::ExtendedMemory { operation, channel } => {
                 write!(f, " ({}, ", memory_operation_name(operation))?;
                 if channel == 0xf {
                     f.write_str("channel not specified)")
@@ -349,6 +363,24 @@ mod tests {
             McaErrorCode::decode(0x00a3).to_string(),
             "Memory controller error (WR, channel 3)",
             "0000 0000 1010 0011"
+        );
+        assert_eq!(
+            McaErrorCode::decode(0x02a3).to_string(),
+            "Extended memory error (WR, channel 3)",
+            "0000 0010 1010 0011"
+        );
+        assert_eq!(
+            McaErrorCode::decode(0x12cf),
+            McaErrorCode::ExtendedMemory {
+                operation: 4,
+                channel: 0xf
+            },
+            "0001 0010 1100 1111, filtering bit set: MS, channel not specified"
+        );
+        assert_eq!(
+            McaErrorCode::decode(0x0250),
+            McaErrorCode::Other(0x0250),
+            "0000 0010 0101 0000 lacks the 1 before MMM"
         );
         assert_eq!(
             McaErrorCode::decode(0x0911).to_string(),

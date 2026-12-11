@@ -52,16 +52,4 @@ pub enum CperError {
         /// The record's `RecordLength`.
         record_length: u32,
     },
-    /// A count in a section is larger than the layout allows.
-    #[error("the CPER {part} {field} is {count}, more than the {max} its layout holds")]
-    Count {
-        /// The section, such as `XPF_MCA_SECTION`.
-        part: &'static str,
-        /// The count's field, such as `ExBankCount`.
-        field: &'static str,
-        /// The count found.
-        count: u64,
-        /// The largest count the layout holds.
-        max: u64,
-    },
 }

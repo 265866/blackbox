@@ -32,16 +32,14 @@ mod section_descriptor;
 mod smca_ipid;
 mod whea_error_source;
 mod windows_messages;
-mod xml_element;
 mod xpf_mca_section;
-mod xpf_processor_section;
 
 #[cfg(test)]
 mod tests;
 
 pub use bug_check::{BugCheck, StatusParameter};
 pub use cper_error::CperError;
-pub use cper_header::{CperHeader, CperSeverity, CperTimestamp};
+pub use cper_header::{CperHeader, CperSeverity};
 pub use cper_record::{CperRecord, CperSection, SectionBody};
 pub use cpu_signature::CpuSignature;
 pub use cpu_vendor::CpuVendor;
@@ -64,6 +62,4 @@ pub use section_descriptor::SectionDescriptor;
 pub use smca_ipid::SmcaIpid;
 pub use whea_error_source::WheaErrorSource;
 pub use windows_messages::{NoMessages, WindowsMessages};
-pub use xml_element::XmlError;
-pub use xpf_mca_section::{McaBank, XpfMcaSection, XpfRecoveryInfo};
-pub use xpf_processor_section::{XpfProcInfo, XpfProcessorSection};
+pub use xpf_mca_section::XpfMcaSection;

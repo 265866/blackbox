@@ -100,7 +100,7 @@ It needs no elevation and doesn't need the recorder.
    ```text
    2026-12-07 21:13:35.642 UTC-08:00  Microsoft-Windows-WHEA-Logger 19
      Corrected Machine Check: Internal parity error, bank 0, APIC ID 7, corrected, MCi_STATUS 0x9000004000010005 [VAL EN], corrected count 1, GenuineIntel 906ED
-     Search: WHEA-Logger 19 Corrected Machine Check Internal parity error bank 0 MCi_STATUS 0x9000004000010005 GenuineIntel 906ED
+     Search: WHEA-Logger 19 Corrected Machine Check Internal parity error bank 0 MCi_STATUS 0x9000000000010005 GenuineIntel 906ED
    ```
 
 2. Read the summary at the end. It lists each distinct failure once, with how many times it
@@ -109,20 +109,32 @@ It needs no elevation and doesn't need the recorder.
    ```text
    24 events, 4 distinct fingerprints:
        2 x  2026-10-29 21:33:26.953 UTC-07:00 to 2026-10-29 21:33:42.311 UTC-07:00  BSOD 0x1A MEMORY_MANAGEMENT 0x9696
-      16 x  2026-10-30 23:43:04.265 UTC-07:00 to 2026-12-07 21:13:35.642 UTC-08:00  WHEA-Logger 19 Corrected Machine Check Internal parity error bank 0 MCi_STATUS 0x9000004000010005 GenuineIntel 906ED
+      16 x  2026-10-30 23:43:04.265 UTC-07:00 to 2026-12-07 21:13:35.642 UTC-08:00  WHEA-Logger 19 Corrected Machine Check Internal parity error bank 0 MCi_STATUS 0x9000000000010005 GenuineIntel 906ED
    ```
 
    A bug check appears twice, as `BugCheck` event 1001 and as Kernel-Power event 41, and both
    give the same fingerprint.
 
 3. Search for the text after `Search:`. It holds only values that stay the same each time the
-   same failure happens, so other people's reports of it match.
+   same failure happens, so other people's reports of it match. Its `MCi_STATUS` leaves out the
+   bits that change between reports of one error: `OVER`, Intel's corrected error count and
+   threshold status, and on AMD Scalable MCA the core that reported it. So it can differ from
+   the value in the summary line above it, which shows the register as Event Viewer does.
 
-4. For every decoded field, such as each CPER section and each `MCi_STATUS` bit, print JSON:
+4. To keep the evidence or read it with another tool, print JSON:
 
    ```powershell
    blackbox decode --since 60 --json > decoded.json
    ```
+
+   The file is an array with one object per event, oldest first. Each object holds the summary,
+   the search string and grouping key, the event's provider, ID and UTC time, and what it says:
+   for a WHEA event, the error source, the machine check (bank, `MCi_STATUS` with its severity,
+   flags and error code, APIC ID, and AMD's `IPID` and `SYND`), the CPU signature, the record's
+   severity and section type names; for a bug check, the code, name, parameters and NTSTATUS
+   texts; for an unexpected restart, its bug check and the power button and sleep fields. It leaves
+   out the record's raw bytes, which hold values that can identify the machine, such as its
+   platform ID and a PCI Express device's serial number.
 
 blackbox doesn't say what caused a failure. It names each code as the specification or Windows
 itself names it, and leaves the research to you.

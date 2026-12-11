@@ -9,6 +9,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+roxmltree.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 

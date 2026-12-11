@@ -4,6 +4,7 @@ use crate::decode::decoded_event::{
     Evidence, MachineCheck, NamedBugCheck, RestartEvidence, WheaEvidence,
 };
 use crate::decode::event_record::EventRecord;
+use crate::decode::processor_generic_section::ProcessorGenericSection;
 
 /// What identifies a failure: a string to search the web for, and a key to group repeats of
 /// the same failure on this machine.
@@ -17,9 +18,9 @@ pub struct Fingerprint {
     /// The words people paste into a search, in the order forums write them, such as
     /// `BSOD 0x1A MEMORY_MANAGEMENT 0x9696`.
     pub search: String,
-    /// The search's values without counts that change between repeats, plus the processor's
-    /// signature and microcode revision, as `name=value` parts joined by `|`. Two events with
-    /// the same key are the same failure on the same processor.
+    /// The search's values, plus the processor's signature and microcode revision and where a
+    /// memory or PCI Express error is, as `name=value` parts joined by `|`. Two events with the
+    /// same key are the same failure on the same processor.
     pub grouping_key: String,
 }
 
@@ -56,7 +57,7 @@ impl Fingerprint {
         }
         if let Some(check) = &whea.machine_check {
             Self::machine_check(check, whea.cpu_signature, &mut search, &mut key);
-        } else if let Some(record) = whea.decoded_record() {
+        } else if let Some(record) = whea.record.decoded() {
             if let Some(memory) = record.memory() {
                 search.push("Memory".to_owned());
                 key.push("memory".to_owned());
@@ -79,15 +80,7 @@ impl Fingerprint {
                         "VendorID 0x{:04X} DeviceID 0x{:04X}",
                         id.vendor_id, id.device_id
                     ));
-                    key.push(format!(
-                        "device={:04x}:{:04x}@{:04x}:{:02x}:{:02x}.{}",
-                        id.vendor_id,
-                        id.device_id,
-                        id.segment,
-                        id.primary_bus_number,
-                        id.device_number,
-                        id.function_number
-                    ));
+                    key.push(format!("device={id}"));
                 }
                 if let Some(errors) = pcie.advanced_errors {
                     if errors.uncorrectable_error_status != 0 {
@@ -108,12 +101,16 @@ impl Fingerprint {
                     ));
                 }
             } else if let Some(primary) = record.primary_section() {
-                let kind = primary.descriptor.section_type_name().map_or_else(
-                    || primary.descriptor.section_type.to_string(),
-                    str::to_owned,
-                );
+                let kind = primary.descriptor.section_type_text();
                 key.push(format!("section={kind}"));
                 search.push(kind);
+                let parts = record
+                    .processor_generic()
+                    .map_or_else(Vec::new, ProcessorGenericSection::error_description);
+                if !parts.is_empty() {
+                    key.push(format!("processor_error={}", parts.join("/")));
+                    search.extend(parts);
+                }
             }
         }
         if whea.machine_check.is_none() {
@@ -126,25 +123,23 @@ impl Fingerprint {
         }
     }
 
-    /// A machine check: the error code's class, the bank, `MCi_STATUS`, then for AMD Scalable
-    /// MCA the bank's unit type and `XEC`, then the vendor and signature. The APIC ID is left
-    /// out of both, since it says which core reported, and the same failure on another core
-    /// is still the same failure.
+    /// A machine check: the error code's class, the bank, `MCi_STATUS` without the bits that
+    /// differ between reports of one error ([`MachineCheck::count_free_status`]), then for AMD
+    /// Scalable MCA the bank's unit type and `XEC`, then the vendor and signature. The APIC ID
+    /// is left out of both, since it says which core reported, and the same failure on another
+    /// core is still the same failure.
     fn machine_check(
         check: &MachineCheck,
         cpu: Option<CpuSignature>,
         search: &mut Vec<String>,
         key: &mut Vec<String>,
     ) {
-        let vendor = check.bit_vendor();
         search.push(check.status.error_code().class());
         search.push(format!("bank {}", check.bank));
-        search.push(format!("MCi_STATUS {}", check.status));
+        let status = check.count_free_status();
+        search.push(format!("MCi_STATUS {status}"));
         key.push(format!("bank={}", check.bank));
-        key.push(format!(
-            "status=0x{:016x}",
-            check.status.without_counts(vendor)
-        ));
+        key.push(format!("status=0x{:016x}", status.raw()));
         if let Some(ipid) = check.ipid {
             search.push(format!(
                 "SMCA {ipid} XEC {:#X}",

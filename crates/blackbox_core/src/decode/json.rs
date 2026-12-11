@@ -11,7 +11,7 @@ pub enum Json {
     /// `true` or `false`.
     Bool(bool),
     /// A whole number.
-    Number(i128),
+    Number(u64),
     /// A string.
     Text(String),
     /// An array.
@@ -39,13 +39,7 @@ impl Json {
     /// A whole number.
     #[must_use]
     pub fn number(value: u64) -> Self {
-        Self::Number(i128::from(value))
-    }
-
-    /// A whole number that may be negative.
-    #[must_use]
-    pub fn signed(value: i64) -> Self {
-        Self::Number(i128::from(value))
+        Self::Number(value)
     }
 
     /// `value` as hexadecimal text, such as `"0x9696"`.

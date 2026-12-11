@@ -12,7 +12,7 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 pub(crate) enum DecodeOutput {
     /// A summary and fingerprint per event, then the distinct fingerprints.
     Text,
-    /// Every decoded structure as a JSON array.
+    /// The decoded evidence of each event as a JSON array, without the raw records.
     Json,
 }
 
@@ -170,7 +170,7 @@ fn command() -> Command {
             Arg::new("json")
                 .long("json")
                 .action(ArgAction::SetTrue)
-                .help("Print every decoded field as JSON"),
+                .help("Print the decoded evidence as JSON"),
         );
     Command::new("blackbox")
         .version(env!("CARGO_PKG_VERSION"))

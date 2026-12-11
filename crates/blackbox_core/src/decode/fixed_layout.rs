@@ -65,30 +65,6 @@ impl<'bytes> FixedLayout<'bytes> {
     pub(crate) fn guid(&self, offset: usize) -> Result<Guid, CperError> {
         Ok(Guid::from_bytes(self.array(offset)?))
     }
-
-    /// The ASCII text in the `len` bytes at `offset`, up to its first NUL, with any byte
-    /// outside printable ASCII shown as `?`.
-    pub(crate) fn ascii(&self, offset: usize, len: usize) -> Result<String, CperError> {
-        let bytes = offset
-            .checked_add(len)
-            .and_then(|end| self.bytes.get(offset..end))
-            .ok_or(CperError::Truncated {
-                part: self.part,
-                needed: offset.saturating_add(len),
-                len: self.bytes.len(),
-            })?;
-        Ok(bytes
-            .iter()
-            .take_while(|&&byte| byte != 0)
-            .map(|&byte| {
-                if byte.is_ascii_graphic() || byte == b' ' {
-                    char::from(byte)
-                } else {
-                    '?'
-                }
-            })
-            .collect())
-    }
 }
 
 #[cfg(test)]
@@ -104,7 +80,6 @@ mod tests {
         assert_eq!(layout.u16(0), Ok(0x0201), "u16");
         assert_eq!(layout.u32(0), Ok(0x0403_0201), "u32");
         assert_eq!(layout.u64(0), Ok(0x0807_0605_0403_0201), "u64");
-        assert_eq!(layout.ascii(8, 4).as_deref(), Ok("AB"), "up to the NUL");
     }
 
     #[test]
@@ -122,6 +97,5 @@ mod tests {
         let layout = FixedLayout::try_new(&bytes, 4, "header").expect("long enough");
         assert!(layout.u64(0).is_err(), "a field the size check missed");
         assert!(layout.u32(usize::MAX).is_err(), "an offset that overflows");
-        assert!(layout.ascii(2, 4).is_err(), "text past the end");
     }
 }

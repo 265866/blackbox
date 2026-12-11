@@ -10,6 +10,7 @@ use windows_sys::Win32::System::LibraryLoader::{
     LoadLibraryExW,
 };
 
+use crate::message_file_error::MessageFileError;
 use crate::opaque_handle::OpaqueHandle;
 use crate::wide;
 use crate::win_error::WinError;
@@ -34,8 +35,8 @@ impl SystemMessages {
     ///
     /// # Errors
     ///
-    /// Returns the error of `LoadLibraryExW` for either file.
-    pub fn open() -> Result<Self, WinError> {
+    /// Returns the file that `LoadLibraryExW` couldn't load, with its error.
+    pub fn open() -> Result<Self, MessageFileError> {
         let kernel = load_data_file("ntoskrnl.exe")?;
         let ntdll = match load_data_file("ntdll.dll") {
             Ok(ntdll) => ntdll,
@@ -72,7 +73,7 @@ impl Drop for SystemMessages {
 /// Loads `name` from System32 for its resources only: mapped as data, with no code run and
 /// nothing resolved.
 #[expect(unsafe_code, reason = "LoadLibraryExW is a Win32 call")]
-fn load_data_file(name: &str) -> Result<OpaqueHandle, WinError> {
+fn load_data_file(name: &'static str) -> Result<OpaqueHandle, MessageFileError> {
     let file = wide::wide(name.as_ref());
     // SAFETY: The name is NUL-terminated, the file handle must be null, and the flags map the
     // file as a resource-only data file found in System32 alone.
@@ -86,7 +87,10 @@ fn load_data_file(name: &str) -> Result<OpaqueHandle, WinError> {
         )
     };
     if module.is_null() {
-        return Err(WinError::last("LoadLibraryExW"));
+        return Err(MessageFileError {
+            file: name,
+            source: WinError::last("LoadLibraryExW"),
+        });
     }
     Ok(OpaqueHandle::new(module))
 }
@@ -155,5 +159,18 @@ mod tests {
             .expect("STATUS_ACCESS_VIOLATION has text");
         assert!(text.contains('%'), "inserts stay as written: {text}");
         assert_eq!(messages.ntstatus_text(0xc0ff_fff0), None, "no such status");
+    }
+
+    #[test]
+    fn a_file_that_wont_load_is_named_in_the_error() {
+        let error = super::load_data_file("blackbox-no-such-file.dll")
+            .expect_err("System32 has no such file");
+        assert_eq!(error.file, "blackbox-no-such-file.dll", "the file");
+        assert!(
+            error.to_string().starts_with(
+                "blackbox-no-such-file.dll's message table can't be read (LoadLibraryExW failed"
+            ),
+            "{error}"
+        );
     }
 }

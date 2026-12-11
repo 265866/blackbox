@@ -7,13 +7,14 @@ use crate::decode::cpu_signature::CpuSignature;
 use crate::decode::cpu_vendor::CpuVendor;
 use crate::decode::event_record::EventRecord;
 use crate::decode::fingerprint::Fingerprint;
+use crate::decode::hex_bytes;
 use crate::decode::json::{Json, JsonObject};
 use crate::decode::mci_status::MciStatus;
 use crate::decode::processor_generic_section::ProcessorGenericSection;
 use crate::decode::smca_ipid::SmcaIpid;
 use crate::decode::whea_error_source::WheaErrorSource;
 use crate::decode::windows_messages::WindowsMessages;
-use crate::decode::{hex_bytes, xpf_mca_section};
+use crate::utc_micros::UtcOffset;
 
 /// The WHEA-Logger provider.
 pub(crate) const WHEA_PROVIDER: &str = "Microsoft-Windows-WHEA-Logger";
@@ -164,7 +165,8 @@ impl DecodedEvent {
         }
     }
 
-    /// The event, its decoding and its fingerprint as JSON.
+    /// The event as JSON: its summary, its fingerprint, which event it is, and what it says.
+    /// The raw record stays out, because it holds values that can identify the machine.
     #[must_use]
     pub fn to_json(&self) -> Json {
         let evidence = match &self.evidence {
@@ -184,9 +186,30 @@ impl DecodedEvent {
                     .with("grouping_key", Json::text(&self.fingerprint.grouping_key))
                     .build(),
             )
+            .with(
+                "event",
+                JsonObject::new()
+                    .with("provider", Json::text(&self.event.provider))
+                    .with("event_id", Json::number(u64::from(self.event.event_id)))
+                    .with(
+                        "time_utc",
+                        Json::text(&self.event.time.local(UtcOffset::UTC).to_string()),
+                    )
+                    .build(),
+            )
             .with("evidence", evidence.build())
-            .with("event", self.event.to_json())
             .build()
+    }
+}
+
+impl WheaRecord {
+    /// The record, when it decoded.
+    #[must_use]
+    pub fn decoded(&self) -> Option<&CperRecord> {
+        match self {
+            Self::Decoded(record) => Some(record),
+            Self::Absent | Self::NotHex | Self::Malformed(_) => None,
+        }
     }
 }
 
@@ -207,11 +230,8 @@ impl WheaEvidence {
                 },
             },
         };
-        let decoded = match &record {
-            WheaRecord::Decoded(record) => Some(record.as_ref()),
-            WheaRecord::Absent | WheaRecord::NotHex | WheaRecord::Malformed(_) => None,
-        };
-        let machine_check = decoded
+        let machine_check = record
+            .decoded()
             .and_then(CperRecord::xpf_mca)
             .map(|mca| MachineCheck {
                 vendor: Some(mca.cpu_vendor),
@@ -222,7 +242,8 @@ impl WheaEvidence {
                 synd: mca.smca_synd(),
             })
             .or_else(|| MachineCheck::from_fields(event));
-        let cpu_signature = decoded
+        let cpu_signature = record
+            .decoded()
             .and_then(CperRecord::processor_generic)
             .and_then(ProcessorGenericSection::cpu_signature);
         Self {
@@ -230,15 +251,6 @@ impl WheaEvidence {
             record,
             machine_check,
             cpu_signature,
-        }
-    }
-
-    /// The record, when it decoded.
-    #[must_use]
-    pub fn decoded_record(&self) -> Option<&CperRecord> {
-        match &self.record {
-            WheaRecord::Decoded(record) => Some(record),
-            WheaRecord::Absent | WheaRecord::NotHex | WheaRecord::Malformed(_) => None,
         }
     }
 
@@ -252,7 +264,7 @@ impl WheaEvidence {
         text.push_str(": ");
         if let Some(check) = &self.machine_check {
             text.push_str(&check.describe(self.cpu_signature));
-        } else if let Some(record) = self.decoded_record() {
+        } else if let Some(record) = self.record.decoded() {
             if let Some(memory) = record.memory() {
                 text.push_str("Memory error");
                 if let Some(name) = memory.error_type_name() {
@@ -271,18 +283,7 @@ impl WheaEvidence {
                     write_or_skip(&mut text, format_args!(" at a {port}"));
                 }
                 if let Some(id) = pcie.device_id {
-                    write_or_skip(
-                        &mut text,
-                        format_args!(
-                            ", device {:04x}:{:04x} at {:04x}:{:02x}:{:02x}.{}",
-                            id.vendor_id,
-                            id.device_id,
-                            id.segment,
-                            id.primary_bus_number,
-                            id.device_number,
-                            id.function_number
-                        ),
-                    );
+                    write_or_skip(&mut text, format_args!(", device {id}"));
                 }
                 if let Some(errors) = pcie.advanced_errors {
                     write_or_skip(
@@ -297,12 +298,7 @@ impl WheaEvidence {
                 let names: Vec<String> = record
                     .sections
                     .iter()
-                    .map(|section| {
-                        section.descriptor.section_type_name().map_or_else(
-                            || section.descriptor.section_type.to_string(),
-                            str::to_owned,
-                        )
-                    })
+                    .map(|section| section.descriptor.section_type_text())
                     .collect();
                 write_or_skip(
                     &mut text,
@@ -312,6 +308,12 @@ impl WheaEvidence {
                         names.join(", ")
                     ),
                 );
+                if let Some(generic) = record.processor_generic() {
+                    let parts = generic.error_description();
+                    if !parts.is_empty() {
+                        write_or_skip(&mut text, format_args!(": {}", parts.join(", ")));
+                    }
+                }
             }
         } else {
             match &self.record {
@@ -326,13 +328,31 @@ impl WheaEvidence {
                 WheaRecord::Decoded(_) => {}
             }
         }
+        if let Some(record) = self.record.decoded() {
+            for problem in record.section_errors() {
+                write_or_skip(&mut text, format_args!("; not decoded: {problem}"));
+            }
+        }
         text
     }
 
+    /// The evidence as JSON.
     fn to_json(&self) -> Json {
         let record = match &self.record {
-            WheaRecord::Decoded(record) => record.to_json(),
-            WheaRecord::Absent => JsonObject::new().with("absent", Json::Bool(true)).build(),
+            WheaRecord::Decoded(record) => JsonObject::new()
+                .with("severity", Json::text(&record.header.severity.to_string()))
+                .with(
+                    "sections",
+                    Json::array(&record.sections, |section| {
+                        Json::text(&section.descriptor.section_type_text())
+                    }),
+                )
+                .with(
+                    "section_errors",
+                    Json::array(record.section_errors(), |problem| Json::text(&problem)),
+                )
+                .build(),
+            WheaRecord::Absent => Json::Null,
             WheaRecord::NotHex => JsonObject::new()
                 .with("error", Json::text("RawData is not hexadecimal"))
                 .build(),
@@ -357,12 +377,7 @@ impl WheaEvidence {
             .with(
                 "cpu_signature",
                 Json::optional(self.cpu_signature, |signature| {
-                    JsonObject::new()
-                        .with("text", Json::text(&signature.to_string()))
-                        .with("family", Json::hex(u64::from(signature.family())))
-                        .with("model", Json::hex(u64::from(signature.model())))
-                        .with("stepping", Json::hex(u64::from(signature.stepping())))
-                        .build()
+                    Json::text(&signature.to_string())
                 }),
             )
             .with("record", record)
@@ -392,6 +407,20 @@ impl MachineCheck {
     #[must_use]
     pub fn bit_vendor(&self) -> CpuVendor {
         self.vendor.unwrap_or(CpuVendor::Other(0))
+    }
+
+    /// `MCi_STATUS` without the bits that differ between reports of one error, which the
+    /// search string and grouping key hold: [`MciStatus::without_counts`], and on AMD Scalable
+    /// MCA [`MciStatus::without_smca_core_id`], since the same failure in a shared bank
+    /// reported by another core is still the same failure.
+    #[must_use]
+    pub fn count_free_status(&self) -> MciStatus {
+        let status = self.status.without_counts(self.bit_vendor());
+        if self.ipid.is_some() {
+            status.without_smca_core_id()
+        } else {
+            status
+        }
     }
 
     fn describe(&self, cpu: Option<CpuSignature>) -> String {
@@ -445,10 +474,7 @@ impl MachineCheck {
                 Json::optional(self.vendor, |vendor| Json::text(&vendor.to_string())),
             )
             .with("bank", Json::number(u64::from(self.bank)))
-            .with(
-                "status",
-                xpf_mca_section::status_json(self.status, self.bit_vendor()),
-            )
+            .with("status", status_json(self.status, self.bit_vendor()))
             .with(
                 "apic_id",
                 Json::optional(self.apic_id, |apic_id| Json::number(u64::from(apic_id))),
@@ -615,4 +641,26 @@ fn write_or_skip(text: &mut String, arguments: Arguments<'_>) {
     if text.write_fmt(arguments).is_err() {
         text.push('?');
     }
+}
+
+/// `status` as JSON: the value as Event Viewer shows it and its decoded fields.
+fn status_json(status: MciStatus, vendor: CpuVendor) -> Json {
+    let object = JsonObject::new()
+        .with("raw", Json::text(&status.to_string()))
+        .with("severity", Json::text(&status.severity(vendor).to_string()))
+        .with("flags", Json::array(status.flags(vendor), Json::text))
+        .with("error_code", Json::text(&status.error_code().to_string()))
+        .with(
+            "MSCOD",
+            Json::hex(u64::from(status.model_specific_error_code())),
+        );
+    match vendor {
+        CpuVendor::Intel => object.with(
+            "corrected_error_count",
+            Json::number(u64::from(status.corrected_error_count())),
+        ),
+        CpuVendor::Amd => object.with("XEC", Json::hex(u64::from(status.extended_error_code()))),
+        CpuVendor::Other(_) => object,
+    }
+    .build()
 }

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::ptr;
 
-use blackbox_core::decode::{EventMessage, EventRecord, EventXmlError};
+use blackbox_core::decode::{EventMessage, EventRecord};
 use windows_sys::Win32::Foundation::{
     ERROR_EVT_MAX_INSERTS_REACHED, ERROR_EVT_UNRESOLVED_PARAMETER_INSERT,
     ERROR_EVT_UNRESOLVED_VALUE_INSERT, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS,
@@ -12,6 +12,7 @@ use windows_sys::Win32::System::EventLog::{
     EvtRenderEventXml,
 };
 
+use crate::unreadable_event::UnreadableEvent;
 use crate::wide;
 use crate::win_error::WinError;
 
@@ -36,18 +37,18 @@ impl Drop for EvtHandle {
 /// Reads the events in `channel` that `xpath` selects, oldest first, each rendered as XML
 /// with its message.
 ///
-/// An event whose XML doesn't read as an event is kept as its error, so one damaged event
-/// doesn't hide the others. A message that can't be formatted, such as one whose provider's
-/// message file is gone, is kept as the reason.
+/// An event that can't be rendered, or whose XML doesn't read as an event, is kept as its
+/// error, so one damaged event doesn't hide the others. A message that can't be formatted,
+/// such as one whose provider's message file is gone, is kept as the reason.
 ///
 /// # Errors
 ///
-/// Returns the error of `EvtQuery`, `EvtNext` or `EvtRender`, such as access denied for a
-/// channel the user can't read.
+/// Returns the error of `EvtQuery` or `EvtNext`, such as access denied for a channel the user
+/// can't read.
 pub fn read_events(
     channel: &str,
     xpath: &str,
-) -> Result<Vec<Result<EventRecord, EventXmlError>>, WinError> {
+) -> Result<Vec<Result<EventRecord, UnreadableEvent>>, WinError> {
     let query = open_query(channel, xpath)?;
     let mut publishers = Publishers::default();
     let mut events = Vec::new();
@@ -57,14 +58,21 @@ pub fn read_events(
             return Ok(events);
         }
         for event in batch {
-            let xml = render_xml(&event)?;
-            let parsed = EventRecord::from_xml(&xml, EventMessage::Unavailable(String::new()));
-            events.push(parsed.map(|mut record| {
-                record.message = publishers.message(&record.provider, &event);
-                record
-            }));
+            events.push(read_one(&event, render_xml, &mut publishers));
         }
     }
+}
+
+/// `event` rendered by `render` and read, with its message from `publishers`.
+fn read_one(
+    event: &EvtHandle,
+    render: impl Fn(&EvtHandle) -> Result<String, WinError>,
+    publishers: &mut Publishers,
+) -> Result<EventRecord, UnreadableEvent> {
+    let xml = render(event).map_err(UnreadableEvent::Render)?;
+    let mut record = EventRecord::from_xml(&xml, EventMessage::Unavailable(String::new()))?;
+    record.message = publishers.message(&record.provider, event);
+    Ok(record)
 }
 
 #[expect(unsafe_code, reason = "EvtQuery is a Win32 call")]
@@ -268,6 +276,10 @@ fn is_partial(code: u32) -> bool {
 mod tests {
     use blackbox_core::decode::EventMessage;
 
+    use super::Publishers;
+    use crate::unreadable_event::UnreadableEvent;
+    use crate::win_error::WinError;
+
     #[test]
     fn the_system_log_reads_with_messages() {
         let events = super::read_events(
@@ -297,6 +309,34 @@ mod tests {
             .map(|event| event.record_id)
             .collect();
         assert!(record_ids.is_sorted(), "oldest first: {record_ids:?}");
+    }
+
+    #[test]
+    fn an_event_that_fails_to_render_is_kept_as_its_reason() {
+        let query = super::open_query(
+            "System",
+            "*[System[Provider[@Name='Microsoft-Windows-Kernel-General']]]",
+        )
+        .expect("every user can read the System log");
+        let batch = super::next_batch(&query).expect("the query reads");
+        let [first, second, ..] = batch.as_slice() else {
+            panic!("Windows logs Kernel-General events at every start");
+        };
+        let mut publishers = Publishers::default();
+        let denied = WinError::from_code("EvtRender", 5);
+        let failed = super::read_one(first, |_| Err(denied), &mut publishers);
+        assert_eq!(failed, Err(UnreadableEvent::Render(denied)), "the reason");
+        assert!(
+            failed
+                .expect_err("render failed")
+                .to_string()
+                .starts_with("the event can't be rendered: EvtRender failed with 0x5"),
+            "reported like an XML failure"
+        );
+        assert!(
+            super::read_one(second, super::render_xml, &mut publishers).is_ok(),
+            "the next event still reads"
+        );
     }
 
     #[test]

@@ -51,8 +51,7 @@ pub(crate) fn decode(since: Option<Duration>, output: DecodeOutput) -> Result<()
     if let Err(error) = &messages {
         writeln!(
             err,
-            "warning: bug check names are unavailable, since ntoskrnl.exe's message table \
-             can't be read ({error})"
+            "warning: bug check names and NTSTATUS texts are unavailable: {error}"
         )?;
     }
     for error in unreadable {

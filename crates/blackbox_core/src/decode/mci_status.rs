@@ -97,34 +97,10 @@ impl MciStatus {
         self.bit(63)
     }
 
-    /// `OVER`, bit 62: another error arrived while this one was still in the bank.
-    #[must_use]
-    pub fn overflow(self) -> bool {
-        self.bit(62)
-    }
-
     /// `UC`, bit 61: the error was not corrected.
     #[must_use]
     pub fn uncorrected(self) -> bool {
         self.bit(61)
-    }
-
-    /// `EN`, bit 60: reporting this error was enabled.
-    #[must_use]
-    pub fn enabled(self) -> bool {
-        self.bit(60)
-    }
-
-    /// `MISCV`, bit 59: `MCi_MISC` holds more information.
-    #[must_use]
-    pub fn misc_valid(self) -> bool {
-        self.bit(59)
-    }
-
-    /// `ADDRV`, bit 58: `MCi_ADDR` holds the address of the error.
-    #[must_use]
-    pub fn address_valid(self) -> bool {
-        self.bit(58)
     }
 
     /// `PCC`, bit 57: the processor's context may be corrupt.
@@ -136,13 +112,7 @@ impl MciStatus {
     /// `MCACOD`, bits 15:0, decoded.
     #[must_use]
     pub fn error_code(self) -> McaErrorCode {
-        McaErrorCode::decode(self.mca_error_code())
-    }
-
-    /// `MCACOD`, bits 15:0, as it is.
-    #[must_use]
-    pub fn mca_error_code(self) -> u16 {
-        u16::try_from(self.0 & 0xffff).unwrap_or(u16::MAX)
+        McaErrorCode::decode(u16::try_from(self.0 & 0xffff).unwrap_or(u16::MAX))
     }
 
     /// `MSCOD`, bits 31:16, the model-specific error code.
@@ -204,14 +174,22 @@ impl MciStatus {
 
     /// The register without the bits that count or accumulate rather than describe the
     /// error: Intel's corrected error count (52:38) and threshold status (54:53), and `OVER`.
-    /// Two reports of the same error differ only there, so this is what a grouping key holds.
     #[must_use]
-    pub fn without_counts(self, vendor: CpuVendor) -> u64 {
+    pub fn without_counts(self, vendor: CpuVendor) -> Self {
         let over = 1 << 62;
-        match vendor {
+        Self(match vendor {
             CpuVendor::Intel => self.0 & !(over | 0x7f_ffc0_0000_0000),
             CpuVendor::Amd | CpuVendor::Other(_) => self.0 & !over,
-        }
+        })
+    }
+
+    /// The register without AMD Scalable MCA's `ErrCoreIdVal` (bit 56) and `ErrCoreId`
+    /// (37:32), which say which core reported an error in a bank several cores share, such as
+    /// the L3 cache's. AMD's PPR 55898, Linux's `MCA_REG__STATUS__ERRCOREID` and rasdaemon's
+    /// `mce-amd-smca.c` place them there.
+    #[must_use]
+    pub fn without_smca_core_id(self) -> Self {
+        Self(self.0 & !(1 << 56 | 0x3f << 32))
     }
 }
 
@@ -238,11 +216,7 @@ mod tests {
             "as Event Viewer shows it"
         );
         assert!(status.valid(), "VAL");
-        assert!(!status.overflow(), "OVER");
         assert!(!status.uncorrected(), "UC");
-        assert!(status.enabled(), "EN");
-        assert!(!status.misc_valid(), "MISCV");
-        assert!(!status.address_valid(), "ADDRV");
         assert!(!status.processor_context_corrupt(), "PCC");
         assert_eq!(status.corrected_error_count(), 1, "bit 38");
         assert_eq!(status.model_specific_error_code(), 1, "MSCOD");
@@ -258,7 +232,7 @@ mod tests {
         );
         assert_eq!(status.flags(CpuVendor::Intel), ["VAL", "EN"], "flags");
         assert_eq!(
-            status.without_counts(CpuVendor::Intel),
+            status.without_counts(CpuVendor::Intel).raw(),
             0x9000_0000_0001_0005,
             "the count dropped"
         );
@@ -313,8 +287,13 @@ mod tests {
         );
         assert_eq!(
             deferred.without_counts(CpuVendor::Amd),
-            deferred.raw(),
+            deferred,
             "AMD keeps every bit but OVER"
+        );
+        assert_eq!(
+            MciStatus::new(0xdd00_002f_0004_0135).without_smca_core_id(),
+            MciStatus::new(0xdc00_0000_0004_0135),
+            "ErrCoreIdVal and ErrCoreId cleared, OVER and the rest kept"
         );
     }
 }

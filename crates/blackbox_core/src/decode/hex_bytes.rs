@@ -1,16 +1,3 @@
-/// `bytes` as lowercase hexadecimal digits.
-pub(crate) fn hex_bytes(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        if write!(text, "{byte:02x}").is_err() {
-            break;
-        }
-    }
-    text
-}
-
 /// The bytes the hexadecimal digits in `text` spell, or `None` for an odd count or another
 /// character.
 pub(crate) fn from_hex(text: &str) -> Option<Vec<u8>> {
@@ -27,8 +14,7 @@ pub(crate) fn from_hex(text: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn hex_round_trips_whole_bytes_only() {
-        assert_eq!(super::hex_bytes(&[0x0a, 0xff]), "0aff", "lowercase");
+    fn whole_bytes_of_hex_digits_only() {
         assert_eq!(
             super::from_hex("0aFF"),
             Some(vec![0x0a, 0xff]),

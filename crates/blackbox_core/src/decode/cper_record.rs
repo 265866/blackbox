@@ -1,13 +1,11 @@
 use crate::decode::cper_error::CperError;
 use crate::decode::cper_header::{CperHeader, HEADER_LEN};
 use crate::decode::guid_name;
-use crate::decode::json::{Json, JsonObject};
 use crate::decode::memory_error_section::MemoryErrorSection;
 use crate::decode::pcie_error_section::PcieErrorSection;
 use crate::decode::processor_generic_section::ProcessorGenericSection;
 use crate::decode::section_descriptor::{DESCRIPTOR_LEN, SectionDescriptor};
 use crate::decode::xpf_mca_section::XpfMcaSection;
-use crate::decode::xpf_processor_section::XpfProcessorSection;
 
 /// A UEFI Common Platform Error Record, UEFI Appendix N: the `RawData` of every WHEA-Logger
 /// event, and what `!errrec` prints in the debugger.
@@ -37,10 +35,8 @@ pub struct CperSection {
 pub enum SectionBody {
     /// `PROCESSOR_GENERIC_ERROR_SECTION`.
     ProcessorGeneric(ProcessorGenericSection),
-    /// `XPF_PROCESSOR_ERROR_SECTION`, the UEFI IA32/X64 processor-specific section.
-    XpfProcessor(XpfProcessorSection),
     /// `XPF_MCA_SECTION`, Microsoft's machine check section.
-    XpfMca(Box<XpfMcaSection>),
+    XpfMca(XpfMcaSection),
     /// `MEMORY_ERROR_SECTION`.
     Memory(MemoryErrorSection),
     /// `PCIEXPRESS_ERROR_SECTION`.
@@ -49,6 +45,9 @@ pub enum SectionBody {
     Undecoded {
         /// `SectionLength`.
         length: u32,
+        /// Why a section of a type this decodes couldn't be read, such as being shorter than
+        /// its layout; `None` for a type this doesn't decode.
+        error: Option<CperError>,
     },
 }
 
@@ -58,8 +57,9 @@ impl CperRecord {
     /// # Errors
     ///
     /// Returns an error when the header's signatures are wrong, `RecordLength` is past the end
-    /// of `bytes` or too short for the descriptors, a section lies outside the record, or a
-    /// section of a type this decodes is shorter than its layout.
+    /// of `bytes` or too short for the descriptors, or a section lies outside the record. A
+    /// section of a type this decodes that is shorter than its layout is kept undecoded with
+    /// its error, and the other sections still decode.
     pub fn parse(bytes: &[u8]) -> Result<Self, CperError> {
         let header = CperHeader::parse(bytes)?;
         let minimum = HEADER_LEN + usize::from(header.section_count) * DESCRIPTOR_LEN;
@@ -88,7 +88,12 @@ impl CperRecord {
                 .checked_add(len)
                 .and_then(|end| record.get(start..end))
                 .ok_or(out_of_bounds)?;
-            let body = SectionBody::parse(&descriptor, body_bytes)?;
+            let body = SectionBody::parse(&descriptor, body_bytes).unwrap_or_else(|error| {
+                SectionBody::Undecoded {
+                    length: descriptor.section_length,
+                    error: Some(error),
+                }
+            });
             sections.push(CperSection { descriptor, body });
         }
         Ok(Self { header, sections })
@@ -111,7 +116,7 @@ impl CperRecord {
         self.sections
             .iter()
             .find_map(|section| match &section.body {
-                SectionBody::XpfMca(body) => Some(body.as_ref()),
+                SectionBody::XpfMca(body) => Some(body),
                 _ => None,
             })
     }
@@ -138,6 +143,24 @@ impl CperRecord {
             })
     }
 
+    /// Each section of a type this decodes that couldn't be read, as its type name and why,
+    /// such as `XPF_MCA_SECTION: the CPER XPF_MCA_SECTION needs 272 bytes but has 100`.
+    #[must_use]
+    pub fn section_errors(&self) -> Vec<String> {
+        self.sections
+            .iter()
+            .filter_map(|section| match &section.body {
+                SectionBody::Undecoded {
+                    error: Some(error), ..
+                } => Some(format!(
+                    "{}: {error}",
+                    section.descriptor.section_type_text()
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The section the record marks primary, or else its first.
     #[must_use]
     pub fn primary_section(&self) -> Option<&CperSection> {
@@ -145,23 +168,6 @@ impl CperRecord {
             .iter()
             .find(|section| section.descriptor.is_primary())
             .or_else(|| self.sections.first())
-    }
-
-    /// The record as JSON.
-    #[must_use]
-    pub fn to_json(&self) -> Json {
-        JsonObject::new()
-            .with("header", self.header.to_json())
-            .with(
-                "sections",
-                Json::array(&self.sections, |section| {
-                    JsonObject::new()
-                        .with("descriptor", section.descriptor.to_json())
-                        .with("body", section.body.to_json())
-                        .build()
-                }),
-            )
-            .build()
     }
 }
 
@@ -171,10 +177,8 @@ impl SectionBody {
         let kind = &descriptor.section_type;
         Ok(if guid_name::is(kind, guid_name::PROCESSOR_GENERIC) {
             Self::ProcessorGeneric(ProcessorGenericSection::parse(bytes)?)
-        } else if guid_name::is(kind, guid_name::XPF_PROCESSOR) {
-            Self::XpfProcessor(XpfProcessorSection::parse(bytes)?)
         } else if guid_name::is(kind, guid_name::XPF_MCA) {
-            Self::XpfMca(Box::new(XpfMcaSection::parse(bytes)?))
+            Self::XpfMca(XpfMcaSection::parse(bytes)?)
         } else if guid_name::is(kind, guid_name::MEMORY) {
             Self::Memory(MemoryErrorSection::parse(bytes)?)
         } else if guid_name::is(kind, guid_name::PCIE) {
@@ -182,23 +186,8 @@ impl SectionBody {
         } else {
             Self::Undecoded {
                 length: descriptor.section_length,
+                error: None,
             }
         })
-    }
-
-    /// The body as JSON.
-    #[must_use]
-    pub fn to_json(&self) -> Json {
-        match self {
-            Self::ProcessorGeneric(body) => body.to_json(),
-            Self::XpfProcessor(body) => body.to_json(),
-            Self::XpfMca(body) => body.to_json(),
-            Self::Memory(body) => body.to_json(),
-            Self::Pcie(body) => body.to_json(),
-            Self::Undecoded { length } => JsonObject::new()
-                .with("undecoded", Json::Bool(true))
-                .with("length", Json::number(u64::from(*length)))
-                .build(),
-        }
     }
 }
