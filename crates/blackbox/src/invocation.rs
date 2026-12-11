@@ -6,7 +6,10 @@ use blackbox_core::doctor::CrashKeyFix;
 use blackbox_core::{AgeDisplay, TailColumns};
 use clap::builder::{PathBufValueParser, RangedI64ValueParser, RangedU64ValueParser};
 use clap::error::ErrorKind;
+use clap::parser::ValueSource;
 use clap::{Arg, ArgAction, ArgMatches, Command};
+
+use crate::status_view::StatusView;
 
 /// How `blackbox decode` prints what it decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +25,8 @@ pub(crate) enum DecodeOutput {
 pub(crate) enum DoctorAction {
     /// Only check and print.
     Check,
+    /// Include full explanations and manual fixes for every check.
+    Explain,
     /// Apply the registry changes the checks recommend.
     Fix {
         /// Whether to turn on the default crash key when none is configured.
@@ -59,7 +64,10 @@ pub(crate) enum Invocation {
     /// Stop and remove the service.
     Uninstall,
     /// Show the ring's state.
-    Status { data_dir: Option<PathBuf> },
+    Status {
+        data_dir: Option<PathBuf>,
+        view: StatusView,
+    },
     /// Decode the crash evidence in the event log.
     Decode {
         since: Option<Duration>,
@@ -112,7 +120,14 @@ impl Invocation {
             Some(("pawnio-worker", _)) => Self::PawnioWorker,
             Some(("install", _)) => Self::Install,
             Some(("uninstall", _)) => Self::Uninstall,
-            Some(("status", _)) => Self::Status { data_dir },
+            Some(("status", status)) => Self::Status {
+                data_dir,
+                view: if status.get_flag("all") {
+                    StatusView::All
+                } else {
+                    StatusView::Summary
+                },
+            },
             Some(("decode", decode)) => Self::Decode {
                 since: decode
                     .get_one::<u64>("since")
@@ -155,13 +170,21 @@ impl Invocation {
                 },
             },
             _ => {
-                return Err(command().error(ErrorKind::MissingSubcommand, "a command is required"));
+                let kind = if matches.value_source("data-dir") == Some(ValueSource::CommandLine) {
+                    ErrorKind::MissingRequiredArgument
+                } else {
+                    ErrorKind::MissingSubcommand
+                };
+                return Err(command().error(kind, "a command is required"));
             }
         })
     }
 }
 
 fn doctor_action(doctor: &ArgMatches) -> DoctorAction {
+    if doctor.get_flag("all") {
+        return DoctorAction::Explain;
+    }
     if doctor.get_flag("undo") {
         return DoctorAction::Undo;
     }
@@ -192,28 +215,14 @@ fn tail_columns(tail: &ArgMatches) -> TailColumns {
     }
 }
 
-/// The command-line parser.
-fn command() -> Command {
-    let data_dir = Arg::new("data-dir")
-        .long("data-dir")
-        .global(true)
-        .env("BLACKBOX_DATA_DIR")
-        .value_name("PATH")
-        .value_parser(PathBufValueParser::new())
-        .help(
-            r"The directory that holds the ring [default: %ProgramData%\blackbox, which only an elevated prompt can record into]",
-        );
-    let run = Command::new("run")
-        .about("Record in the foreground until Ctrl+C")
-        .arg(
-            Arg::new("duration")
-                .long("duration")
-                .value_name("SECONDS")
-                .value_parser(RangedU64ValueParser::<u64>::new().range(1..))
-                .help("Stop cleanly after this many seconds"),
-        );
-    let tail = Command::new("tail")
+fn tail_command() -> Command {
+    Command::new("tail")
         .about("Print the newest samples in the ring as a table")
+        .after_help(
+            "Examples:
+  blackbox tail --seconds 10
+  blackbox tail --channel cpu.package --channel gpu --ages",
+        )
         .arg(
             Arg::new("seconds")
                 .long("seconds")
@@ -241,6 +250,33 @@ fn command() -> Command {
                 .long("ages")
                 .action(ArgAction::SetTrue)
                 .help("Show how long ago each value last changed"),
+        )
+}
+
+/// The command-line parser.
+fn command() -> Command {
+    let data_dir = Arg::new("data-dir")
+        .long("data-dir")
+        .global(true)
+        .env("BLACKBOX_DATA_DIR")
+        .value_name("PATH")
+        .value_parser(PathBufValueParser::new())
+        .hide_env_values(true)
+        .help(r"Recording directory [default: %ProgramData%\blackbox]");
+    let run = Command::new("run")
+        .about("Record in the foreground until Ctrl+C")
+        .after_help(
+            r"Writing to the service directory requires an administrator prompt.
+Try a short recording in a folder you can write to:
+  blackbox run --data-dir .\capture --duration 10
+  blackbox status --data-dir .\capture",
+        )
+        .arg(
+            Arg::new("duration")
+                .long("duration")
+                .value_name("SECONDS")
+                .value_parser(RangedU64ValueParser::<u64>::new().range(1..))
+                .help("Stop cleanly after this many seconds"),
         );
     let decode = Command::new("decode")
         .about(
@@ -261,14 +297,20 @@ fn command() -> Command {
                 .help("Print the decoded evidence as JSON"),
         );
     Command::new("blackbox")
+        .bin_name("blackbox")
         .version(env!("CARGO_PKG_VERSION"))
-        .about(
-            "Records hardware sensors every 100 ms into a ring on disk, so the seconds before a \
-             crash, freeze or power loss can be read afterwards",
-        )
-        .subcommand_required(true)
+        .help_template(HELP_PAGE)
         .arg_required_else_help(true)
         .arg(data_dir)
+        .arg(
+            Arg::new("color")
+                .global(true)
+                .long("color")
+                .value_name("WHEN")
+                .value_parser(["auto", "always", "never"])
+                .default_value("auto")
+                .help("Use terminal colors"),
+        )
         .subcommand(run)
         .subcommand(
             Command::new("service")
@@ -286,15 +328,60 @@ fn command() -> Command {
         )
         .subcommand(
             Command::new("status")
-                .about("Show where the ring is, how fresh it is and what each source found"),
+                .about("Show recorder health, recent sensor readings and sources")
+                .arg(
+                    Arg::new("all")
+                        .long("all")
+                        .action(ArgAction::SetTrue)
+                        .help("Show every channel key, its source and source details"),
+                )
+                .after_help(
+                    "Explore a channel:
+  blackbox status --all
+  blackbox tail --channel sampler.interval --ages",
+                ),
         )
-        .subcommand(tail)
+        .subcommand(tail_command())
         .subcommand(decode)
         .subcommand(incidents_command())
         .subcommand(show_command())
         .subcommand(doctor_command())
         .subcommand(analyze_command())
+        .mut_subcommands(|command| command.next_line_help(true))
 }
+
+const HELP_PAGE: &str = r"  blackbox  {version}    Windows crash recorder
+  See the last seconds before a crash, freeze or power loss.
+
+  Usage: blackbox [OPTIONS] <COMMAND>
+
+  Check this PC
+    blackbox status           Recorder health and latest sensor readings
+    blackbox tail             Recent samples, 100 ms apart
+    blackbox doctor           Check dump settings, recording and drivers
+
+  Investigate a crash
+    blackbox incidents        List incidents, oldest first
+    blackbox show <ID>        Inspect one incident and its evidence
+    blackbox decode           Decode hardware errors and restarts
+    blackbox analyze <DUMP>   Analyze a dump with WinDbg
+
+  Record
+    blackbox run              Record until Ctrl+C
+    blackbox install          Start at boot as a service (administrator)
+    blackbox uninstall        Stop and remove the service (administrator)
+    blackbox service          Entry point for Windows Service Control
+
+  Try a 10-second recording
+    blackbox run --data-dir .\capture --duration 10
+    blackbox status --data-dir .\capture
+
+  Options
+    --data-dir <PATH>         Folder for recordings (env BLACKBOX_DATA_DIR)
+    --color <WHEN>            auto (default), always or never
+    -h, --help                Help for a command, e.g. blackbox tail --help
+    -V, --version             Print version
+";
 
 /// The `incidents` command.
 fn incidents_command() -> Command {
@@ -334,6 +421,13 @@ fn doctor_command() -> Command {
         .about(
             "Check whether a crash or freeze will leave evidence: the dump settings, page file, \
              crash key, service, recorder and debugger",
+        )
+        .arg(
+            Arg::new("all")
+                .long("all")
+                .action(ArgAction::SetTrue)
+                .conflicts_with_all(["fix", "undo"])
+                .help("Include every explanation and manual fix"),
         )
         .arg(
             Arg::new("fix")
@@ -543,6 +637,12 @@ mod tests {
             parse(&["doctor", "--fix", "--undo"]).is_err(),
             "fix or undo"
         );
+        for change in ["--fix", "--undo"] {
+            assert!(
+                parse(&["doctor", "--all", change]).is_err(),
+                "--all only reads"
+            );
+        }
     }
 
     #[test]
@@ -570,5 +670,18 @@ mod tests {
             !help.contains("pawnio-worker"),
             "not listed in --help: {help}"
         );
+    }
+
+    #[test]
+    fn the_grouped_help_covers_each_public_command() {
+        let help = super::command().render_help().to_string();
+        for command in super::command().get_subcommands() {
+            let name = command.get_name();
+            assert_eq!(
+                help.contains(&format!("blackbox {name}")),
+                !command.is_hide_set(),
+                "visibility of {name} in help"
+            );
+        }
     }
 }

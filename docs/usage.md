@@ -8,6 +8,16 @@ every command and where the files live.
 
 The commands are for PowerShell or Command Prompt.
 
+Run `blackbox` in a terminal for a start page, or `blackbox --help` for the command list.
+Use `blackbox status --all` to find a channel by name. The compact view shows the latest
+readings, the time since each last changed, and a trend over up to 16 frames. Each trend
+uses its own scale. A dot marks a missing value.
+
+The terminal adapts to the window width. Wide sample tables split into groups that repeat
+the timestamp. Set `NO_COLOR` or use `--color never` for a monochrome terminal. Redirecting
+output keeps the full plain reports and unsplit tables. Use `--color always` to capture the
+terminal view. `decode --json` always writes plain JSON.
+
 ## Record in the background
 
 1. Open Terminal with **Run as administrator**.
@@ -29,7 +39,7 @@ The commands are for PowerShell or Command Prompt.
    blackbox status
    ```
 
-   `Recorder:` says `recording`, and `Newest sample:` is less than a second old.
+   Check that the recorder is running and the latest sample is less than a second old.
 
 To stop and remove the service, run `blackbox uninstall` from an elevated prompt. It also
 removes the copy in `%ProgramFiles%\blackbox` and the event log source. The ring, log and
@@ -66,8 +76,8 @@ of what a crash needs to leave evidence. It needs no elevation and changes nothi
    blackbox doctor
    ```
 
-   Each check prints `OK`, `WARN` or `FAIL`, what it found, what that means, and for a `WARN` or
-   `FAIL` the exact fix:
+   The terminal shows failures and warnings first. Run `blackbox doctor --all` for
+   explanations and manual fixes. Redirected output includes the full report.
 
    ```text
    WARN  Small dumps kept: 5 (MinidumpsCount)
@@ -186,8 +196,7 @@ A storm of one failure is one incident: an event of the same class and grouping 
 
    `stopped without a clean shutdown` means the recorder was killed, Windows crashed or froze,
    or the machine lost power. The newest sample is the last moment it recorded. Once the
-   service starts again after a reboot, the line `Before that:` keeps the same verdict and time
-   for the session that ended.
+   service starts again after a reboot, the previous session keeps the same verdict and time.
 
 2. Print the samples before it:
 
@@ -321,12 +330,13 @@ read it.
 | Command | Does |
 | --- | --- |
 | `blackbox run [--duration SECONDS]` | Records in the foreground until Ctrl+C or the duration ends. |
-| `blackbox status` | Shows the ring, whether a recorder writes it, the newest sample, how the last session ended, and every source and channel. |
+| `blackbox status [--all]` | Shows recorder health, sample age and recent readings. Add `--all` for every source and channel. |
 | `blackbox tail [--seconds N] [--channel TEXT]... [--all] [--ages]` | Prints the samples of the last `N` seconds before the newest, 5 by default, one row each. |
 | `blackbox decode [--since DAYS] [--json]` | Decodes the WHEA errors, bug checks and unexpected restarts in the System log, oldest first, each with a search fingerprint. Without `--since` it reads the whole log. |
 | `blackbox incidents [--since DAYS]` | Lists the incidents the recorder found, oldest first: each one's time, class, count, summary and search fingerprint. Without `--since` it lists all of them. |
 | `blackbox show ID` | Prints one incident in full: why it got its class, its events, the system snapshot and what changed since the incident before, and the samples of the minute before it. |
-| `blackbox doctor [--fix [--crash-key] [--yes]] [--undo]` | Checks whether a crash or freeze will leave evidence and prints the fix for each problem. `--fix` applies the recommended dump settings and `--undo` puts the previous values back; both need an elevated prompt. |
+| `blackbox doctor [--all]` | Checks whether a crash or freeze will leave evidence. Add `--all` for explanations and manual fixes. |
+| `blackbox doctor --fix [--crash-key] [--yes]` or `blackbox doctor --undo` | Applies the recommended dump settings or restores the previous values. Both need an elevated prompt. |
 | `blackbox analyze DUMP` | Runs the debugger's `!analyze -v` on a dump and prints the bug check, failure bucket, faulting module and version, process and stack. Needs WinDbg. |
 | `blackbox install` | Copies the program to `%ProgramFiles%\blackbox`, registers that copy as the service and starts it. Needs an elevated prompt. |
 | `blackbox uninstall` | Stops and removes the service and the copy, keeping the ring and log. Needs an elevated prompt. |
@@ -395,7 +405,7 @@ Names that mean the same thing match across vendors: `temperature`, `power`, `cl
 `clock.memory`, `utilization`, `memory_utilization` and `fan` (percent). AMD and Intel GPUs can
 also have `temperature.hotspot`, `temperature.memory`, `fan.rpm` and `memory.used` (GiB). A GPU
 records only the channels its driver answers; Intel integrated GPUs, for example, often report no
-temperature. `blackbox status` shows each source's GPUs with their PCI place, and for `adl` and
+temperature. `blackbox status --all` shows each source's GPUs with their PCI place, and for `adl` and
 `igcl` what one read cost when the source opened.
 
 `--channel gpu` picks every vendor's GPUs, since it matches part of a name.
@@ -444,7 +454,7 @@ To add them:
 
 2. Restart the recorder: `Restart-Service blackbox` from the elevated prompt for the service, or
    start `blackbox run` again from an elevated prompt.
-3. Check `blackbox status`. `pawnio` lists its channels, the driver's version and what a read
+3. Check `blackbox status --all`. `pawnio` lists its channels, the driver's version and what a read
    costs. Without the driver it says `absent` and how to install it. `blackbox doctor` from an
    elevated prompt starts a worker and says how many channels it reads.
 

@@ -1,17 +1,18 @@
 use std::error::Error;
 use std::fs;
-use std::io::{self, StdoutLock, Write as _};
+use std::io::{self, StdoutLock, Write};
 use std::path::{Path, PathBuf};
 
 use blackbox_core::doctor::{
     CrashKeyFix, DoctorInputs, DoctorReport, MachineFacts, RecorderState, RegistryChange,
-    UndoRecord,
+    UndoRecord, Verdict,
 };
 use blackbox_core::{RingSnapshot, SystemClock};
 use blackbox_win::{Debugger, Elevation, RingFile};
 
 use crate::data_location::{DataLocation, DataUse};
 use crate::invocation::{Confirm, DoctorAction};
+use crate::terminal::{Terminal, Tone};
 
 /// The file in the data directory that keeps the values `doctor --fix` replaced.
 const UNDO_FILE: &str = "doctor-undo.txt";
@@ -21,13 +22,25 @@ const UNDO_FILE: &str = "doctor-undo.txt";
 pub(crate) fn doctor(
     data_dir: Option<PathBuf>,
     action: DoctorAction,
+    terminal: Option<Terminal>,
 ) -> Result<(), Box<dyn Error>> {
     match action {
-        DoctorAction::Check => {
-            let inputs = inputs(data_dir)?;
-            write!(io::stdout().lock(), "{}", DoctorReport::of(&inputs))?;
+        DoctorAction::Check | DoctorAction::Explain => {
+            let inputs = inputs(data_dir.clone())?;
+            let report = DoctorReport::of(&inputs);
+            let mut out = io::stdout().lock();
+            if let Some(terminal) = terminal {
+                return Ok(checks(
+                    &mut out,
+                    terminal,
+                    report,
+                    action,
+                    data_dir.as_deref(),
+                )?);
+            }
+            write!(out, "{report}")?;
             writeln!(
-                io::stdout().lock(),
+                out,
                 "Nothing was changed. `blackbox doctor --fix` applies the dump settings marked \
                  with it, from an elevated prompt."
             )?;
@@ -35,6 +48,76 @@ pub(crate) fn doctor(
         }
         DoctorAction::Fix { crash_key, confirm } => fix(data_dir, crash_key, confirm),
         DoctorAction::Undo => undo(data_dir),
+    }
+}
+
+fn checks(
+    out: &mut impl Write,
+    terminal: Terminal,
+    mut report: DoctorReport,
+    action: DoctorAction,
+    data_dir: Option<&Path>,
+) -> io::Result<()> {
+    use std::cmp::Reverse;
+
+    terminal.title(out, "Crash readiness")?;
+    for verdict in [Verdict::Fail, Verdict::Warn, Verdict::Ok] {
+        let total = report
+            .checks
+            .iter()
+            .filter(|check| check.verdict == verdict)
+            .count();
+        write!(
+            out,
+            "  {}",
+            terminal.paint(tone(verdict), format_args!("{total} {verdict}"))
+        )?;
+    }
+    writeln!(out, "    Nothing was changed.")?;
+    report.checks.sort_by_key(|check| Reverse(check.verdict));
+    let mut previous = None;
+    for check in report.checks {
+        if previous != Some(check.verdict) {
+            writeln!(out)?;
+            previous = Some(check.verdict);
+        }
+        let state = terminal.paint(tone(check.verdict), format_args!("{:<4}", check.verdict));
+        let finding = terminal.wrap(&format!("{}: {}", check.name, check.found), 8);
+        writeln!(out, "  {state}  {finding}")?;
+        if action == DoctorAction::Explain || check.verdict != Verdict::Ok {
+            writeln!(out, "        {}", terminal.wrap(&check.meaning, 8))?;
+        }
+        if let Some(fix) = check.fix {
+            let fix = if action == DoctorAction::Check && check.change.is_some() {
+                "blackbox doctor --fix (administrator)"
+            } else {
+                &fix
+            };
+            writeln!(
+                out,
+                "        {}  {}",
+                terminal.paint(Tone::Accent, "›"),
+                terminal.wrap(&fix.replace('`', ""), 11)
+            )?;
+        }
+    }
+    if action == DoctorAction::Check {
+        writeln!(out)?;
+        terminal.hint(
+            out,
+            "blackbox doctor --all",
+            "Show explanations and manual fixes",
+            data_dir,
+        )?;
+    }
+    writeln!(out)
+}
+
+fn tone(verdict: Verdict) -> Tone {
+    match verdict {
+        Verdict::Ok => Tone::Good,
+        Verdict::Warn => Tone::Warning,
+        Verdict::Fail => Tone::Error,
     }
 }
 

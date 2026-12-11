@@ -55,6 +55,18 @@ impl Display for IncidentList<'_> {
 
 impl Display for IncidentReport<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        self.write(f, usize::MAX)
+    }
+}
+
+impl IncidentReport<'_> {
+    /// Displays all incident samples in groups that fit the requested number of columns.
+    #[must_use]
+    pub fn with_width(self, columns: usize) -> impl Display {
+        fmt::from_fn(move |f| self.write(f, columns))
+    }
+
+    fn write(&self, f: &mut Formatter<'_>, columns: usize) -> fmt::Result {
         let detail = self.detail;
         let incident = &detail.incident;
         writeln!(f, "Incident #{}: {}", incident.id, incident.class)?;
@@ -85,11 +97,9 @@ impl Display for IncidentReport<'_> {
         writeln!(f)?;
         self.snapshot(f)?;
         writeln!(f)?;
-        self.samples(f)
+        self.samples(f, columns)
     }
-}
 
-impl IncidentReport<'_> {
     fn when(&self, f: &mut Formatter<'_>, incident: &Incident) -> fmt::Result {
         if incident.class.ends_session() {
             if incident.gap.is_some() {
@@ -215,7 +225,7 @@ impl IncidentReport<'_> {
         }
     }
 
-    fn samples(&self, f: &mut Formatter<'_>) -> fmt::Result {
+    fn samples(&self, f: &mut Formatter<'_>, columns: usize) -> fmt::Result {
         let detail = self.detail;
         let Some(newest) = detail.frames.last() else {
             return writeln!(
@@ -248,7 +258,7 @@ impl IncidentReport<'_> {
             &TailOptions::default(),
             self.zone,
         );
-        write!(f, "{table}")
+        write!(f, "{}", table.with_width(columns))
     }
 }
 

@@ -7,6 +7,7 @@ use blackbox_core::dumps::{AnalysisResult, DumpAnalysis};
 use blackbox_win::{Debugger, DebuggerError, Elevation};
 
 use crate::data_location::{DataLocation, DataUse};
+use crate::terminal::Terminal;
 
 /// The symbol cache's folder name in the data directory.
 pub(crate) const SYMBOLS_DIR: &str = "symbols";
@@ -17,7 +18,11 @@ const ANALYSIS_TIMEOUT: Duration = Duration::from_mins(5);
 
 /// `blackbox analyze`: runs the debugger's analysis on `dump` and prints the fields that name
 /// the failure.
-pub(crate) fn analyze(data_dir: Option<PathBuf>, dump: &Path) -> Result<(), Box<dyn Error>> {
+pub(crate) fn analyze(
+    data_dir: Option<PathBuf>,
+    dump: &Path,
+    terminal: Option<Terminal>,
+) -> Result<(), Box<dyn Error>> {
     use std::io::Write as _;
 
     if !dump.is_file() {
@@ -29,12 +34,19 @@ pub(crate) fn analyze(data_dir: Option<PathBuf>, dump: &Path) -> Result<(), Box<
     )?;
     let symbols = symbol_cache(data_dir)?;
     let mut out = io::stdout().lock();
-    writeln!(out, "Dump:       {}", dump.display())?;
-    writeln!(out, "Debugger:   {}", debugger.path().display())?;
-    writeln!(out, "Symbols:    {}", symbols.display())?;
-    writeln!(
-        out,
-        "Analyzing; the first run downloads the symbols it needs, which can take minutes..."
+    if let Some(terminal) = terminal {
+        terminal.title(&mut out, "Dump analysis")?;
+    }
+    Terminal::report(
+        terminal,
+        &mut out,
+        format_args!(
+            "Dump:       {}\nDebugger:   {}\nSymbols:    {}\n\
+             Analyzing the dump. The first symbol download can take a few minutes.\n",
+            dump.display(),
+            debugger.path().display(),
+            symbols.display()
+        ),
     )?;
     out.flush()?;
     let started = Instant::now();
@@ -42,10 +54,14 @@ pub(crate) fn analyze(data_dir: Option<PathBuf>, dump: &Path) -> Result<(), Box<
     writeln!(out, "Took {:.1} s.\n", started.elapsed().as_secs_f64())?;
     match result {
         Ok(AnalysisResult::Analyzed(analysis)) => {
-            write!(out, "{analysis}")?;
+            Terminal::report(terminal, &mut out, &analysis)?;
             let terms = analysis.search_terms();
             if !terms.is_empty() {
-                writeln!(out, "Search:         {}", terms.join(" "))?;
+                Terminal::report(
+                    terminal,
+                    &mut out,
+                    format_args!("Search:         {}\n", terms.join(" ")),
+                )?;
             }
             Ok(())
         }

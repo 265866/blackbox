@@ -20,29 +20,37 @@ mod logging;
 mod reading;
 mod recording;
 mod service_setup;
+mod status_view;
+mod terminal;
 
 use std::ffi::OsString;
 use std::process::ExitCode;
 use std::{env, io};
 
-use invocation::Invocation;
+use invocation::{DecodeOutput, Invocation};
+use terminal::{Terminal, Tone};
 
 fn main() -> ExitCode {
-    use std::io::Write as _;
+    use std::io::{IsTerminal as _, Write as _};
 
     let arguments: Vec<OsString> = env::args_os().collect();
+    let terminal = Terminal::detect(&arguments);
     let invocation = match Invocation::parse(arguments) {
         Ok(invocation) => invocation,
-        Err(error) => {
-            let printed = error.print();
-            let code = u8::try_from(error.exit_code()).unwrap_or(2);
-            return if printed.is_ok() {
-                ExitCode::from(code)
-            } else {
-                ExitCode::FAILURE
-            };
-        }
+        Err(error) => return terminal::print_usage(terminal, &error),
     };
+    let diagnostics = terminal.filter(|view| {
+        (io::stderr().is_terminal() || view.forced())
+            && !matches!(
+                invocation,
+                Invocation::Service
+                    | Invocation::PawnioWorker
+                    | Invocation::Decode {
+                        output: DecodeOutput::Json,
+                        ..
+                    }
+            )
+    });
     let result = match invocation {
         Invocation::Run { data_dir, duration } => recording::run(data_dir, duration),
         Invocation::Service => blackbox_win::run_service(recording::serve).map_err(|error| {
@@ -57,23 +65,33 @@ fn main() -> ExitCode {
             .map_err(|error| format!("the PawnIO worker stopped: {error}").into()),
         Invocation::Install => service_setup::install(),
         Invocation::Uninstall => service_setup::uninstall(),
-        Invocation::Status { data_dir } => reading::status(data_dir),
-        Invocation::Decode { since, output } => decoding::decode(since, output),
-        Invocation::Incidents { data_dir, since } => incident_reading::incidents(data_dir, since),
-        Invocation::Show { data_dir, id } => incident_reading::show(data_dir, id),
-        Invocation::Doctor { data_dir, action } => doctoring::doctor(data_dir, action),
-        Invocation::Analyze { data_dir, dump } => analyzing::analyze(data_dir, &dump),
+        Invocation::Status { data_dir, view } => reading::status(data_dir, view, terminal),
+        Invocation::Decode { since, output } => decoding::decode(since, output, terminal),
+        Invocation::Incidents { data_dir, since } => {
+            incident_reading::incidents(data_dir, since, terminal)
+        }
+        Invocation::Show { data_dir, id } => incident_reading::show(data_dir, id, terminal),
+        Invocation::Doctor { data_dir, action } => doctoring::doctor(data_dir, action, terminal),
+        Invocation::Analyze { data_dir, dump } => analyzing::analyze(data_dir, &dump, terminal),
         Invocation::Tail {
             data_dir,
             seconds,
             columns,
             ages,
-        } => reading::tail(data_dir, seconds, columns, ages),
+        } => reading::tail(data_dir, seconds, columns, ages, terminal),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            if writeln!(io::stderr().lock(), "error: {error}").is_err() {
+            let mut out = io::stderr().lock();
+            let printed = if let Some(terminal) = diagnostics {
+                let label = terminal.paint(Tone::Error, "error");
+                writeln!(out, "\n  {label}")
+                    .and_then(|()| Terminal::report(diagnostics, &mut out, error))
+            } else {
+                writeln!(out, "error: {error}")
+            };
+            if printed.is_err() {
                 return ExitCode::FAILURE;
             }
             ExitCode::FAILURE
