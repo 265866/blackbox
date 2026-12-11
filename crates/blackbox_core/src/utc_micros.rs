@@ -27,6 +27,13 @@ impl UtcMicros {
         Duration::from_micros(u64::try_from(micros).unwrap_or(0))
     }
 
+    /// This time plus `span`, saturating at the latest time.
+    #[must_use]
+    pub fn plus(self, span: Duration) -> Self {
+        let micros = i64::try_from(span.as_micros()).unwrap_or(i64::MAX);
+        Self(self.0.saturating_add(micros))
+    }
+
     /// This time minus `span`, saturating at the earliest time.
     #[must_use]
     pub fn minus(self, span: Duration) -> Self {

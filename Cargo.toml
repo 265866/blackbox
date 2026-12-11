@@ -70,6 +70,7 @@ clap = { version = "4.6.10", default-features = false, features = [
     "std",
     "usage",
 ] }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
 roxmltree = { version = "0.21.2", default-features = false, features = ["std"] }
 thiserror = "2.0.21"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }

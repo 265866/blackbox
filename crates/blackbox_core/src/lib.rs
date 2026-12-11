@@ -8,6 +8,7 @@ mod board;
 mod channel;
 mod clock;
 pub mod decode;
+pub mod incidents;
 mod mono_nanos;
 mod nvme_health;
 mod recorder;

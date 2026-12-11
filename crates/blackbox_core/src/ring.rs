@@ -22,6 +22,7 @@ mod session_info;
 
 pub use block::{BLOCK_SIZE, Block};
 pub use block_device::BlockDevice;
+pub(crate) use byte_cursor::{ByteCursor, ByteSink};
 pub use catalog::Catalog;
 pub(crate) use data_block::DataBlockBuilder;
 pub use ring_error::RingError;
