@@ -1657,6 +1657,33 @@ fn a_write_waits_for_another_connections_write_to_finish() {
 }
 
 #[test]
+fn unreadable_recorder_evidence_is_not_a_missing_recording() {
+    let dir = scratch("bad-boot-end");
+    let mut store = open(&dir);
+    Timeline {
+        before: &[],
+        after: &[],
+    }
+    .store(&mut store);
+    for end in ["unknown", "clean"] {
+        store
+            .connection
+            .execute(
+                "INSERT OR REPLACE INTO boots (boot_us, settled, ring_end) VALUES (?1, 0, ?2)",
+                rusqlite::params![at(BOOT).micros(), end],
+            )
+            .expect("a boot with an invalid recorder end");
+        let result = store.classify_boots(&pass(None, "2026-12-01T12:01:00Z"));
+        assert!(
+            matches!(result, Err(StoreError::Unreadable { .. })),
+            "invalid end {end} with no time: {result:?}"
+        );
+    }
+    drop(store);
+    fs::remove_dir_all(&dir).expect("the test directory should be removable");
+}
+
+#[test]
 fn a_restart_soon_after_a_crash_keeps_its_last_sign_of_life() {
     let dir = scratch("crash-loop");
     let mut store = open(&dir);

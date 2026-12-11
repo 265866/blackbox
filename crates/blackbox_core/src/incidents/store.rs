@@ -405,7 +405,7 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns an error when `SQLite` fails or a stored event doesn't read.
+    /// Returns an error when `SQLite` fails or a stored event or recorder end doesn't read.
     pub fn classify_boots(&mut self, pass: &BootPass) -> Result<Vec<i64>, StoreError> {
         let action = "classifying boots";
         let transaction = self
@@ -450,7 +450,7 @@ impl Store {
                 last.is_some_and(|last| (previous..boot).contains(&last))
             }) {
                 Some(end) => Some(end),
-                None => stored_ring(&transaction, boot).map_err(StoreError::sqlite(action))?,
+                None => stored_ring(&transaction, boot)?,
             };
             let verdict = BootVerdict::classify(&BootEvidence {
                 boot,
@@ -1065,7 +1065,7 @@ fn boot_starts(connection: &Connection) -> rusqlite::Result<Vec<UtcMicros>> {
 }
 
 /// How the recorder's session before `boot` ended, as an earlier pass saved it with the boot.
-fn stored_ring(connection: &Connection, boot: UtcMicros) -> rusqlite::Result<Option<SessionEnd>> {
+fn stored_ring(connection: &Connection, boot: UtcMicros) -> Result<Option<SessionEnd>, StoreError> {
     use rusqlite::OptionalExtension as _;
 
     let row: Option<(Option<String>, Option<i64>)> = connection
@@ -1074,16 +1074,20 @@ fn stored_ring(connection: &Connection, boot: UtcMicros) -> rusqlite::Result<Opt
             params![boot.micros()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .optional()?;
-    let Some((Some(end), at)) = row else {
-        return Ok(None);
-    };
-    let at = at.map(UtcMicros::from_micros);
-    Ok(match (end.as_str(), at) {
-        ("clean", Some(at)) => Some(SessionEnd::Clean { at }),
-        ("unclean", last_alive) => Some(SessionEnd::Unclean { last_alive }),
-        _ => None,
-    })
+        .optional()
+        .map_err(StoreError::sqlite(
+            "reading the recorder's last sign of life",
+        ))?;
+    let (end, at) = row.unwrap_or_default();
+    match (end.as_deref(), at.map(UtcMicros::from_micros)) {
+        (None, None) => Ok(None),
+        (Some("clean"), Some(at)) => Ok(Some(SessionEnd::Clean { at })),
+        (Some("unclean"), last_alive) => Ok(Some(SessionEnd::Unclean { last_alive })),
+        _ => Err(StoreError::Unreadable {
+            what: "a recorder end",
+            value: format!("{end:?} at {at:?}"),
+        }),
+    }
 }
 
 fn is_settled(connection: &Connection, boot: UtcMicros) -> rusqlite::Result<bool> {
@@ -1114,9 +1118,7 @@ fn save_boot(
     transaction.execute(
         "INSERT INTO boots (boot_us, settled, ring_end, ring_us) VALUES (?1, ?2, ?3, ?4) \
          ON CONFLICT (boot_us) DO UPDATE SET settled = excluded.settled, \
-         ring_us = CASE WHEN excluded.ring_end IS NULL THEN boots.ring_us \
-         ELSE excluded.ring_us END, \
-         ring_end = COALESCE(excluded.ring_end, boots.ring_end)",
+         ring_us = excluded.ring_us, ring_end = excluded.ring_end",
         params![boot.micros(), settled, ring_end, ring_us],
     )?;
     let origin = format!("boot:{}", boot.micros());
