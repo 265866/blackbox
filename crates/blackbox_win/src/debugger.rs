@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW};
 
-use crate::registry;
+use crate::{data_dir, registry};
 
 /// Where Windows records each installed packaged app, with its folder as `Path`.
 const PACKAGES_KEY: &str = r"SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\PackageRepository\Packages";
@@ -196,7 +196,7 @@ fn windbg() -> Option<PathBuf> {
     packages.into_iter().rev().find_map(|(_, name)| {
         let folder = registry::string(&format!(r"{PACKAGES_KEY}\{name}"), "Path")?;
         let cdb = Path::new(&folder).join("amd64").join("cdb.exe");
-        cdb.is_file().then_some(cdb)
+        installed_by_an_administrator(&cdb).then_some(cdb)
     })
 }
 
@@ -205,6 +205,44 @@ fn sdk() -> Option<PathBuf> {
     KITS_KEYS.iter().find_map(|key| {
         let root = registry::string(key, "KitsRoot10")?;
         let cdb = Path::new(&root).join(r"Debuggers\x64\cdb.exe");
-        cdb.is_file().then_some(cdb)
+        installed_by_an_administrator(&cdb).then_some(cdb)
     })
+}
+
+/// Whether `cdb` exists and both it and its folder, where it loads `dbgeng.dll` from, have an
+/// owner only an administrator can set. The service runs it as SYSTEM, and with Developer Mode
+/// on a user can register a package of their own under `WinDbg`'s name.
+fn installed_by_an_administrator(cdb: &Path) -> bool {
+    cdb.is_file()
+        && cdb.parent().is_some_and(|folder| {
+            [cdb, folder]
+                .iter()
+                .all(|path| data_dir::has_trusted_owner(path).unwrap_or(false))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::{env, fs, process};
+
+    use super::installed_by_an_administrator;
+    use crate::data_dir::tests::own;
+
+    #[test]
+    fn a_debugger_a_user_owns_is_not_run() {
+        let folder = env::temp_dir().join(format!("blackbox-planted-cdb-{}", process::id()));
+        fs::create_dir_all(&folder).expect("the folder is created");
+        let cdb = folder.join("cdb.exe");
+        fs::write(&cdb, b"not a debugger").expect("the file is written");
+        own(&folder);
+        own(&cdb);
+        let found = installed_by_an_administrator(&cdb);
+        fs::remove_dir_all(&folder).expect("the folder is removed");
+        assert!(!found, "a cdb.exe and folder a user owns are refused");
+        assert!(
+            !installed_by_an_administrator(Path::new(r"C:\no such folder\cdb.exe")),
+            "a missing cdb.exe is refused"
+        );
+    }
 }

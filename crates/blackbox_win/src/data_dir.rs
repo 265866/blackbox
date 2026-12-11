@@ -721,7 +721,7 @@ fn sid_string(sid: PSID) -> Result<String, DataDirError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::ffi::{OsStr, c_void};
     use std::fs::{self, File, OpenOptions};
     use std::io::{Read as _, Write as _};
@@ -854,7 +854,7 @@ mod tests {
         unsafe_code,
         reason = "the token is read and the owner set by Win32 calls"
     )]
-    fn own(path: &Path) {
+    pub(crate) fn own(path: &Path) {
         let mut token = ptr::null_mut();
         // SAFETY: GetCurrentProcess has no preconditions; its pseudo-handle needs no closing.
         let process = unsafe { GetCurrentProcess() };
