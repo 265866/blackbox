@@ -256,12 +256,41 @@ machine whose logs are full takes a few seconds and a few megabytes.
 | `pdh` | CPU power (RAPL), frequency, utility and limit flags, disk latency and queue, memory commit and available memory | 100 ms |
 | `nvml` | NVIDIA GPU temperature, power, clocks, utilization and clock-event reasons | 100 ms |
 | `nvml-slow` | NVIDIA GPU fan speed and PCIe link | 1 s |
+| `adl` | AMD GPU temperatures (edge, hotspot, memory), power, clocks, utilization, fan and video memory in use | 100 ms, or 1 s if a read costs over 1 ms |
+| `igcl` | Intel GPU temperatures, power, clocks, utilization, fan and, on Arc cards, video memory in use | 100 ms, or 1 s if a read costs over 1 ms |
 | `d3dkmt` | Every GPU's temperature, power share, fan speed and memory clock | 100 ms |
 | `nvme` | NVMe temperatures, wear, spare, unsafe shutdowns and media errors | 10 s |
 
-None needs a driver or elevation. A source that has nothing to read here, such as NVML without
-an NVIDIA GPU, shows as `absent` in `blackbox status`. A source that fails while recording is
+None needs a driver beyond the graphics driver you already have, or elevation. A source that
+has nothing to read here, such as NVML without an NVIDIA GPU, shows as `absent` in
+`blackbox status`. A source that fails while recording is
 retried with a growing delay, up to once a minute, and the log says when it fails and recovers.
 A source whose read stops returning, such as a GPU driver during a reset, keeps its last values
 with a growing age, shown by `--ages`, while every other source keeps updating; the log names it
 after 5 seconds.
+
+### GPU channels
+
+Each vendor's GPUs have channels of their own, so a machine with an Intel integrated GPU and an
+NVIDIA card records both without a clash:
+
+| GPUs | Channels start with | Numbered by |
+| --- | --- | --- |
+| NVIDIA, through `nvml` | `gpu0.`, `gpu1.` | NVML's order |
+| AMD, through `adl` | `amdgpu0.`, `amdgpu1.` | Place on the PCI bus |
+| Intel, through `igcl` | `intelgpu0.`, `intelgpu1.` | Place on the PCI bus |
+| Any, through `d3dkmt` | `adapter0.`, `adapter1.` | Windows' adapter order |
+
+Names that mean the same thing match across vendors: `temperature`, `power`, `clock.graphics`,
+`clock.memory`, `utilization`, `memory_utilization` and `fan` (percent). AMD and Intel GPUs can
+also have `temperature.hotspot`, `temperature.memory`, `fan.rpm` and `memory.used` (GiB). A GPU
+records only the channels its driver answers; Intel integrated GPUs, for example, often report no
+temperature. `blackbox status` shows each source's GPUs with their PCI place, and for `adl` and
+`igcl` what one read cost when the source opened.
+
+`--channel gpu` picks every vendor's GPUs, since it matches part of a name.
+
+The `adl` and `igcl` readings haven't been checked on real AMD or Intel GPUs yet: they follow
+AMD's and Intel's published headers and samples, and on a machine without those GPUs both
+sources show as `absent`. Compare their values with the vendor's own tool, such as AMD Software
+or Intel Graphics Software, before you rely on them.
