@@ -76,6 +76,8 @@ pub(crate) fn join(handle: JoinHandle<()>) {
     }
 }
 
+/// Archives and analyzes dumps on each wake until the recorder stops. The debugger is looked up
+/// on each pass, since a `WinDbg` update removes the folder of the version it replaces.
 fn run(start: &ArchiveStart) -> Result<(), Box<dyn Error>> {
     if !wait_for_wake(start, None) {
         return Ok(());
@@ -90,18 +92,25 @@ fn run(start: &ArchiveStart) -> Result<(), Box<dyn Error>> {
     fs::create_dir_all(&symbols)
         .map_err(|error| format!("creating {} failed: {error}", symbols.display()))?;
     let mut store = Store::open(&start.database, StoreAccess::Write)?;
-    let debugger = Debugger::find();
-    if let Some(debugger) = &debugger {
-        tracing::info!(debugger = %debugger.path().display(), "dumps are analyzed");
-    } else {
-        tracing::info!(
-            "no debugger found, so dumps are archived but not analyzed; install WinDbg to have \
-             them analyzed"
-        );
-    }
     let clock = SystemClock::start();
+    let mut logged: Option<Option<PathBuf>> = None;
     loop {
         archive_once(&mut store, &archive, start, &clock);
+        let debugger = Debugger::find();
+        let path = debugger
+            .as_ref()
+            .map(|debugger| debugger.path().to_path_buf());
+        if logged.as_ref() != Some(&path) {
+            if let Some(path) = &path {
+                tracing::info!(debugger = %path.display(), "dumps are analyzed");
+            } else {
+                tracing::info!(
+                    "no debugger found, so dumps are archived but not analyzed; install WinDbg \
+                     to have them analyzed"
+                );
+            }
+            logged = Some(path);
+        }
         if let Some(debugger) = &debugger {
             analyze_pending(&mut store, debugger, &archive, &symbols, start, &clock);
         }

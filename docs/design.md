@@ -475,8 +475,10 @@ whose `Path` holds `amd64\cdb.exe`, and only when its real path, every link foll
 a `Microsoft.WinDbg_*_x64__8wekyb3d8bbwe` folder under `%ProgramFiles%\WindowsApps`; blackbox
 then runs that resolved path. The service runs it as SYSTEM, and with Developer Mode on a user
 can register a package of their own under WinDbg's name at a folder or link they control, while
-only `TrustedInstaller` can change `WindowsApps`. The Windows SDK's debugger isn't used, because
-a `Program Files` folder can be writable by every user. blackbox installs nothing. A user-mode
+only `TrustedInstaller` can change `WindowsApps`. The Windows SDK's debugger isn't used: a check
+that accepted debuggers elsewhere under `Program Files` could be passed, since some folders there
+are writable by every user. The debugger is looked up again before each analysis pass, so a
+WinDbg update, which removes the old version's folder, doesn't stop analysis. blackbox installs nothing. A user-mode
 dump took 8 seconds on this machine with a
 cold symbol cache, downloading 100 MB of symbols; kernel dumps haven't been timed, since reading
 them needs elevation. Downloading symbols tells Microsoft's symbol server the names
