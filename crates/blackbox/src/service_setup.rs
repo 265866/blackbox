@@ -178,7 +178,10 @@ fn service_failure(action: &str, error: &(dyn Error + 'static)) -> String {
         .and_then(io::Error::raw_os_error)
         == Some(SERVICE_EXISTS);
     if exists {
-        format!("{action} failed: {cause}. Run `blackbox uninstall`, then `blackbox install` again")
+        format!(
+            "{action} failed: {cause}. From a separate copy of blackbox.exe, run `blackbox \
+             uninstall`, then `blackbox install`"
+        )
     } else {
         format!("{action} failed: {cause}")
     }
@@ -243,7 +246,8 @@ mod tests {
         assert!(
             exists.starts_with("registering the service failed: ")
                 && exists.contains("(os error 1073)")
-                && exists.ends_with("Run `blackbox uninstall`, then `blackbox install` again"),
+                && exists.contains("separate copy")
+                && exists.ends_with("run `blackbox uninstall`, then `blackbox install`"),
             "{exists}"
         );
         let denied = super::service_failure(
@@ -328,10 +332,10 @@ mod tests {
         let dir = scratch("aside");
         let installed = dir.join(EXECUTABLE);
         let system = env::var_os("SystemRoot").expect("SystemRoot is set");
-        fs::copy(PathBuf::from(system).join(r"System32\PING.EXE"), &installed)
+        fs::copy(PathBuf::from(system).join(r"System32\sort.exe"), &installed)
             .expect("a program to run as the installed copy");
         let mut running = Command::new(&installed)
-            .args(["-n", "3", "127.0.0.1"])
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .spawn()
             .expect("the copy runs");
@@ -348,7 +352,11 @@ mod tests {
         assert_eq!(aside.parent(), Some(dir.as_path()), "in the same directory");
         assert!(!installed.exists(), "its name is free");
         fs::write(&installed, "new").expect("a new install takes the name");
-        running.wait().expect("the copy exits");
+        assert!(
+            running.try_wait().expect("the copy's status").is_none(),
+            "sort waits for input through the rename and replacement"
+        );
+        assert!(running.wait().expect("wait closes sort's stdin").success());
         fs::remove_dir_all(&dir).expect("the test directory should be removable");
     }
 }
