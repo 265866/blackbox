@@ -19,6 +19,8 @@ pub enum Unit {
     Flags,
     /// Revolutions per minute.
     Rpm,
+    /// Volts.
+    Volts,
 }
 
 impl Unit {
@@ -35,6 +37,7 @@ impl Unit {
             Self::Count => "",
             Self::Flags => "bits",
             Self::Rpm => "rpm",
+            Self::Volts => "V",
         }
     }
 
@@ -50,6 +53,7 @@ impl Unit {
             Self::Count => 7,
             Self::Flags => 8,
             Self::Rpm => 9,
+            Self::Volts => 10,
         }
     }
 
@@ -65,6 +69,7 @@ impl Unit {
             7 => Self::Count,
             8 => Self::Flags,
             9 => Self::Rpm,
+            10 => Self::Volts,
             _ => return None,
         };
         Some(unit)
@@ -87,6 +92,7 @@ mod tests {
             Unit::Count,
             Unit::Flags,
             Unit::Rpm,
+            Unit::Volts,
         ];
         for unit in units {
             assert_eq!(Unit::from_code(unit.code()), Some(unit), "{unit:?}");

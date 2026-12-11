@@ -218,6 +218,7 @@ fn cell(unit: Option<Unit>, reading: SampleReading, ages: AgeDisplay) -> String 
         Some(Unit::Flags) => format!("0x{:x}", flags(value)),
         Some(Unit::Megahertz | Unit::Rpm) => format!("{value:.0}"),
         Some(Unit::Gibibytes | Unit::Milliseconds) => format!("{value:.2}"),
+        Some(Unit::Volts) => format!("{value:.3}"),
         Some(Unit::Count) if value.fract() == 0.0 => format!("{value:.0}"),
         Some(Unit::Watts | Unit::Percent | Unit::Celsius | Unit::Count) | None => {
             format!("{value:.1}")
