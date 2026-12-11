@@ -212,10 +212,8 @@ fn doctor_prints_every_check_and_changes_nothing() {
     let text = stdout(&output);
     for name in [
         "Crash dump type:",
-        "Restart after a bug check:",
         "Keep MEMORY.DMP when space is low:",
         "Small dumps kept:",
-        "Dump files:",
         "Page file for the dump:",
         "Crash key:",
         "blackbox service:",

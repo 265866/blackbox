@@ -129,8 +129,6 @@ mod tests {
                 system_drive: "C:".to_owned(),
                 paging_files: Vec::new(),
                 dump_volume_free: None,
-                memory_dump_size: None,
-                minidumps: Ok(0),
                 service: ServiceState::NotInstalled,
                 recorder: RecorderState::NoRing(PathBuf::from("ring.bin")),
                 debugger: None,
@@ -159,7 +157,6 @@ mod tests {
     fn this_machines_settings_need_only_more_small_dumps() {
         let dump = DumpSettings {
             crash_dump_enabled: Some(7),
-            auto_reboot: Some(1),
             always_keep_memory_dump: Some(1),
             minidumps_count: Some(5),
             ..DumpSettings::default()

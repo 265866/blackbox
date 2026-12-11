@@ -4,20 +4,20 @@ use std::time::{Duration, Instant};
 use std::{env, fs, io};
 
 use blackbox_core::dumps::{AnalysisResult, DumpAnalysis};
-use blackbox_win::{Debugger, Elevation};
+use blackbox_win::{Debugger, DebuggerError, Elevation};
 
 use crate::data_location::{DataLocation, DataUse};
 
 /// The symbol cache's folder name in the data directory.
 pub(crate) const SYMBOLS_DIR: &str = "symbols";
 
+/// How long the debugger may take on one dump: 5 minutes, enough for a first run that downloads
+/// the kernel's symbols.
+const ANALYSIS_TIMEOUT: Duration = Duration::from_mins(5);
+
 /// `blackbox analyze`: runs the debugger's analysis on `dump` and prints the fields that name
 /// the failure.
-pub(crate) fn analyze(
-    data_dir: Option<PathBuf>,
-    dump: &Path,
-    timeout: Duration,
-) -> Result<(), Box<dyn Error>> {
+pub(crate) fn analyze(data_dir: Option<PathBuf>, dump: &Path) -> Result<(), Box<dyn Error>> {
     use std::io::Write as _;
 
     if !dump.is_file() {
@@ -38,10 +38,10 @@ pub(crate) fn analyze(
     )?;
     out.flush()?;
     let started = Instant::now();
-    let result = run(&debugger, dump, &symbols, timeout, &|| false);
+    let result = run(&debugger, dump, &symbols, &|| false);
     writeln!(out, "Took {:.1} s.\n", started.elapsed().as_secs_f64())?;
     match result {
-        AnalysisResult::Analyzed(analysis) => {
+        Ok(AnalysisResult::Analyzed(analysis)) => {
             write!(out, "{analysis}")?;
             let terms = analysis.search_terms();
             if !terms.is_empty() {
@@ -49,24 +49,31 @@ pub(crate) fn analyze(
             }
             Ok(())
         }
-        AnalysisResult::Failed(reason) => Err(format!("the analysis failed: {reason}").into()),
+        Ok(AnalysisResult::Failed(reason)) | Err(reason) => {
+            Err(format!("the analysis failed: {reason}").into())
+        }
     }
 }
 
-/// Runs the debugger on `dump` and reads its analysis.
+/// Runs the debugger on `dump` and reads its analysis, or why the dump gives none. The error is
+/// why a later run may give one: the debugger couldn't load the right symbols, as without the
+/// network, or didn't finish.
 pub(crate) fn run(
     debugger: &Debugger,
     dump: &Path,
     symbols: &Path,
-    timeout: Duration,
     stop: &dyn Fn() -> bool,
-) -> AnalysisResult {
-    match debugger.analyze(dump, symbols, timeout, stop) {
-        Ok(output) => match DumpAnalysis::parse(&output) {
-            Ok(analysis) => AnalysisResult::Analyzed(analysis),
-            Err(error) => AnalysisResult::Failed(error.to_string()),
-        },
-        Err(error) => AnalysisResult::Failed(error.to_string()),
+) -> Result<AnalysisResult, String> {
+    outcome(debugger.analyze(dump, symbols, ANALYSIS_TIMEOUT, stop))
+}
+
+/// The analysis in the debugger's `output`, as [`run`] returns it.
+fn outcome(output: Result<String, DebuggerError>) -> Result<AnalysisResult, String> {
+    let output = output.map_err(|error| error.to_string())?;
+    match DumpAnalysis::parse(&output) {
+        Ok(analysis) => Ok(AnalysisResult::Analyzed(analysis)),
+        Err(error) if error.wrong_symbols => Err(error.to_string()),
+        Err(error) => Ok(AnalysisResult::Failed(error.to_string())),
     }
 }
 
@@ -87,4 +94,34 @@ fn symbol_cache(data_dir: Option<PathBuf>) -> Result<PathBuf, Box<dyn Error>> {
     fs::create_dir_all(&dir)
         .map_err(|error| format!("creating {} failed: {error}", dir.display()))?;
     Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use blackbox_core::dumps::AnalysisResult;
+    use blackbox_win::DebuggerError;
+
+    #[test]
+    fn a_timeout_or_the_wrong_symbols_may_go_away_and_an_unreadable_dump_doesnt() {
+        assert!(
+            super::outcome(Err(DebuggerError::TimedOut { seconds: 300 })).is_err(),
+            "a timeout, as on a first symbol download"
+        );
+        let offline = "MODULE_NAME: ntdll_wrong_symbols\n\
+                       FAILURE_BUCKET_ID:  WRONG_SYMBOLS_X64_TIMESTAMP_560705-010214_A2B84216_\
+                       ntdll.wrong.symbols.dll!A2B8421626C000\n";
+        assert!(
+            super::outcome(Ok(offline.to_owned())).is_err(),
+            "the wrong symbols"
+        );
+        assert!(
+            matches!(
+                super::outcome(Ok(
+                    "Could not open dump file [C:\\a.dmp], Win32 error 0n2\n".to_owned()
+                )),
+                Ok(AnalysisResult::Failed(_))
+            ),
+            "an unreadable dump stays unreadable"
+        );
+    }
 }

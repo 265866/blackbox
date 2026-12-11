@@ -33,8 +33,8 @@ fn now() -> UtcMicros {
     UtcMicros::parse_utc("2026-12-01T13:00:00Z").expect("a valid time")
 }
 
-/// The folders of a machine: a minidump folder, a live kernel report folder and an error
-/// report queue, under `root`.
+/// The folders of a machine: a minidump folder, a live kernel report folder and the error
+/// report queue and archive, under `root`.
 fn sources(root: &Path) -> Vec<ArchiveSource> {
     vec![
         ArchiveSource {
@@ -48,6 +48,10 @@ fn sources(root: &Path) -> Vec<ArchiveSource> {
         ArchiveSource {
             kind: ArchiveKind::WerReport,
             path: root.join("ReportQueue"),
+        },
+        ArchiveSource {
+            kind: ArchiveKind::WerReport,
+            path: root.join("ReportArchive"),
         },
         ArchiveSource {
             kind: ArchiveKind::MemoryDump,
@@ -125,6 +129,42 @@ fn files_are_copied_once_by_their_contents_and_unchanged_ones_are_skipped() {
     let again = pass(&mut store, &root, ArchiveLimits::default());
     assert_eq!(again.unchanged, 3, "nothing is read twice: {again:?}");
     assert!(again.copied.is_empty(), "nothing copied again");
+    drop(store);
+    fs::remove_dir_all(&root).expect("the test directory should be removable");
+}
+
+#[test]
+fn a_rewritten_report_that_moves_keeps_every_stored_copy() {
+    let root = scratch("rewritten");
+    let queued = root.join(r"ReportQueue\Kernel_141_abc\Report.wer");
+    let moved = root.join(r"ReportArchive\Kernel_141_abc\Report.wer");
+    let mut store = Store::open(&root.join("blackbox.db"), StoreAccess::Write).expect("opens");
+    write(&queued, b"the first report");
+    pass(&mut store, &root, ArchiveLimits::default());
+    write(&queued, b"the report rewritten");
+    let rewritten = pass(&mut store, &root, ArchiveLimits::default());
+    assert_eq!(rewritten.copied.len(), 1, "new contents: {rewritten:?}");
+    fs::create_dir_all(moved.parent().expect("a parent")).expect("the folder");
+    fs::rename(&queued, &moved).expect("moves");
+    fs::remove_dir(queued.parent().expect("a parent")).expect("the old folder empties");
+    let file = File::options().write(true).open(&moved).expect("opens");
+    file.set_modified(UNIX_EPOCH + Duration::from_secs(1_900_000_000))
+        .expect("sets the time");
+    drop(file);
+    let after = pass(&mut store, &root, ArchiveLimits::default());
+    assert_eq!(
+        after.duplicates, 1,
+        "the moved report's contents are held: {after:?}"
+    );
+    let stored = store.copies_over_budget(0).expect("lists every copy");
+    assert_eq!(stored.len(), 2, "both contents keep a copy: {stored:?}");
+    for copy in &stored {
+        assert!(
+            root.join("archive").join(&copy.stored).exists(),
+            "{} has its file",
+            copy.stored
+        );
+    }
     drop(store);
     fs::remove_dir_all(&root).expect("the test directory should be removable");
 }
@@ -219,11 +259,9 @@ fn a_report_event_links_its_dump_and_report_folder_to_the_incident() {
     let done = pass(&mut store, &root, ArchiveLimits::default());
     assert_eq!(done.copied.len(), 2, "{done:?}");
     assert!(
-        root.join(format!(
-            "archive\\incident-{incident}\\WATCHDOG-20261201-1259.dmp"
-        ))
-        .exists(),
-        "the dump's copy is in its incident's folder"
+        root.join(r"archive\WATCHDOG\WATCHDOG-20261201-1259.dmp")
+            .exists(),
+        "the dump's copy is in the folder Windows keeps it in"
     );
     let files = store.incident_files(incident).expect("reads");
     let kinds: Vec<ArchiveKind> = files.iter().map(|file| file.kind).collect();

@@ -430,11 +430,12 @@ Reporting moves reports from its queue to its archive. Each pass:
    `ReportArchive`, so a report folder or file not owned by SYSTEM, `TrustedInstaller` or
    Administrators is left out, and can't fill the archive or push real dumps out of it.
 2. Skips a path read before with the same size and time, without opening it.
-3. Copies each other file of 512 MiB or less into `archive\incident-<id>` when an incident is
-   known for it, else into a folder named for its report or the folder Windows keeps it in,
-   hashing it with SHA-256 as it copies. The copy is written under a `.partial` name and renamed
-   when complete, and a pass removes `.partial` files a crash left. A file whose hash the archive
-   holds already keeps only its path, and its copy is deleted. `MEMORY.DMP` and larger files are
+3. Copies each other file of 512 MiB or less into a folder named for its report or the folder
+   Windows keeps it in, hashing it with SHA-256 as it copies. The copy is written under a
+   `.partial` name, and a pass removes `.partial` files a crash left. A file whose hash the
+   archive holds already keeps only its path, and its partial copy is deleted; only new contents
+   are renamed into place, taking the hash's first 8 digits before the extension when the name
+   is taken. `MEMORY.DMP` and larger files are
    recorded by size, time and the SHA-256 of their first 64 MiB, which holds the dump's header
    with its bug check and time, without a copy.
 4. Links each archived file to its incidents: those holding a `BugCheck` 1001 whose dump path
@@ -459,8 +460,11 @@ cdb -z <dump> -y srv*<data dir>\symbols*https://msdl.microsoft.com/download/symb
 ```
 
 The debugger runs in a child process created at below-normal priority with no window, and is
-killed after 5 minutes, or at once when the recorder stops; a stopped analysis is run again at
-the next start. `cdb.exe` is the newest x64 WinDbg package Windows records under
+killed after 5 minutes, or at once when the recorder stops. A run that is stopped or times out,
+or whose `FAILURE_BUCKET_ID` starts with `WRONG_SYMBOLS`, the debugger's mark of an analysis on
+the wrong symbols, as when the symbol server can't be reached, isn't saved, so the next pass runs
+it again: at the next start, every 30 minutes, and when a crash event arrives. A dump the
+debugger can't read is saved as failed and not run again. `cdb.exe` is the newest x64 WinDbg package Windows records under
 `HKLM\SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\PackageRepository\Packages`,
 whose `Path` holds `amd64\cdb.exe`, else the Windows SDK's `Debuggers\x64\cdb.exe` under
 `KitsRoot10`. blackbox installs nothing. A user-mode dump took 8 seconds on this machine with a

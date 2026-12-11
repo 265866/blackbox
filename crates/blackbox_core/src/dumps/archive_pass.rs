@@ -59,10 +59,10 @@ pub struct ArchivePass {
 impl ArchivePass {
     /// Archives `candidates` into the folder `archive`, then links every archived file to its
     /// incidents and deletes the oldest copies past `limits.budget`. A file seen before with
-    /// the same size and time is skipped without reading it. A copy goes in a folder named for
-    /// its incident, `incident-<id>`, when one is known, else for its report or the folder
-    /// Windows keeps it in. Windows' files are only read, never changed or deleted. `stop` is
-    /// asked between files, so a stop ends the pass early.
+    /// the same size and time is skipped without reading it, and a copy whose contents the
+    /// archive holds already is deleted before it takes a name. A copy goes in a folder named
+    /// for its report or the folder Windows keeps it in. Windows' files are only read, never
+    /// changed or deleted. `stop` is asked between files, so a stop ends the pass early.
     ///
     /// # Errors
     ///
@@ -136,24 +136,26 @@ impl ArchivePass {
         source: &str,
         now: UtcMicros,
     ) -> Result<(), CopyError> {
-        let folder = match store.incident_for_source(source, candidate.kind, candidate.modified)? {
-            Some(incident) => format!("incident-{incident}"),
-            None => safe_name(&candidate.folder),
-        };
+        let folder = safe_name(&candidate.folder);
         let name = candidate.path.file_name().map_or_else(
             || "file".to_owned(),
             |name| safe_name(&name.to_string_lossy()),
         );
         let copied = CopiedFile::copy(&candidate.path, &archive.join(&folder), &name)?;
-        let stored_name = copied
-            .path
-            .file_name()
-            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let stored = if store.knows_archived_hash(&copied.hash)? {
+            remove_copy(&copied.path);
+            None
+        } else {
+            copied
+                .finish()?
+                .file_name()
+                .map(|stored| format!("{folder}\\{}", stored.to_string_lossy()))
+        };
         let recorded = store.record_archived(
             &NewArchivedFile {
                 kind: candidate.kind,
                 source: source.to_owned(),
-                stored: Some(format!("{folder}\\{stored_name}")),
+                stored: stored.clone(),
                 size: copied.size,
                 modified: candidate.modified,
                 hash: copied.hash,
@@ -162,18 +164,14 @@ impl ArchivePass {
             },
             now,
         );
-        let recorded = match recorded {
-            Ok(recorded) => recorded,
-            Err(error) => {
-                remove_copy(&copied.path);
-                return Err(error.into());
-            }
-        };
         match recorded {
-            Recorded::New(_) => self.copied.push(source.to_owned()),
-            Recorded::Duplicate(_) => {
-                remove_copy(&copied.path);
-                self.duplicates += 1;
+            Ok(Recorded::New(_)) => self.copied.push(source.to_owned()),
+            Ok(Recorded::Duplicate(_)) => self.duplicates += 1,
+            Err(error) => {
+                if let Some(stored) = stored {
+                    remove_copy(&archive.join(stored));
+                }
+                return Err(error.into());
             }
         }
         Ok(())
@@ -249,7 +247,7 @@ fn safe_name(name: &str) -> String {
 
 fn remove_copy(path: &Path) {
     if let Err(error) = fs::remove_file(path) {
-        tracing::warn!(path = %path.display(), %error, "a duplicate copy couldn't be deleted");
+        tracing::warn!(path = %path.display(), %error, "a copy couldn't be deleted");
     }
 }
 

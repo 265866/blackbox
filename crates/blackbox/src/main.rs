@@ -60,11 +60,7 @@ fn main() -> ExitCode {
         Invocation::Incidents { data_dir, since } => incident_reading::incidents(data_dir, since),
         Invocation::Show { data_dir, id } => incident_reading::show(data_dir, id),
         Invocation::Doctor { data_dir, action } => doctoring::doctor(data_dir, action),
-        Invocation::Analyze {
-            data_dir,
-            dump,
-            timeout,
-        } => analyzing::analyze(data_dir, &dump, timeout),
+        Invocation::Analyze { data_dir, dump } => analyzing::analyze(data_dir, &dump),
         Invocation::Tail {
             data_dir,
             seconds,

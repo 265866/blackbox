@@ -97,10 +97,8 @@ then restart. `--fix` keeps them in `doctor-undo.txt` in the data directory.
 | Check | `OK` when |
 | --- | --- |
 | Crash dump type | `CrashDumpEnabled` is automatic (7), kernel (2), complete (1) or active. Small (3) warns: it lacks the kernel memory that shows what the drivers were doing. None (0) fails. |
-| Restart after a bug check | `AutoReboot` is 1 or unset. |
 | Keep MEMORY.DMP when space is low | `AlwaysKeepMemoryDump` is 1, so Windows keeps `MEMORY.DMP` at the next boot even on a full disk. |
 | Small dumps kept | `MinidumpsCount` is above Windows' default of 5. |
-| Dump files | `DumpFile` and `MinidumpDir` are set. It also says whether `MEMORY.DMP` is there and how many small dumps there are. |
 | Page file for the dump | The boot volume has a page file, or `DedicatedDumpFile` is set, large enough for the dump type: memory plus 257 MiB for a complete dump, and at least twice the kernel's pools now for a kernel or automatic one. |
 | Crash key | A keyboard driver has `CrashOnCtrlScroll` or a `crashdump` combination. It names the combination, decoded from `Dump1Keys` and `Dump2Key` with Microsoft's scan code table. |
 | blackbox service | It is installed and running. |
@@ -287,9 +285,9 @@ dump or a kernel report arrives:
 - the files of Windows Error Reporting's kernel report folders, `Kernel_*`, `LiveKernelEvent*`
   and `BlueScreen*`, queued or archived, under `%ProgramData%\Microsoft\Windows\WER`.
 
-Each copy goes in a folder named for its incident, such as `archive\incident-50`, or for its
-report when no incident is known yet. A file whose contents the archive already holds isn't
-copied again. `MEMORY.DMP`, and any file larger than 512 MiB, isn't copied: the incident records
+Each copy goes in a folder named for its report or the folder Windows keeps it in, such as
+`archive\Minidump`, and the incident links to it. A file whose contents the archive already
+holds isn't copied again. `MEMORY.DMP`, and any file larger than 512 MiB, isn't copied: the incident records
 its path, size, time and the SHA-256 of its first 64 MiB. The copies take at most 2 GiB; past
 that, the oldest copies are deleted, and their records stay. Windows' own files are only read,
 never changed or deleted. Only SYSTEM and Administrators can read the archive, since dumps hold
@@ -299,7 +297,8 @@ When WinDbg is installed, the service then runs the debugger's `!analyze -v` on 
 dump, one at a time, in the background, at below-normal priority, with a 5-minute limit. `show`
 prints each archived file with the bug check, failure bucket, faulting module, image and version,
 process and the top of the stack, and the incident's `Search:` line gains the failure bucket and
-the module and version.
+the module and version. A run that can't load the right symbols, such as before the network is
+up, or that runs out of time is tried again at the next pass.
 
 Reading Windows' dump and report folders needs administrator rights. `blackbox run` from a prompt
 that isn't elevated logs a warning that names what it couldn't read, and goes on recording.
@@ -327,7 +326,7 @@ read it.
 | `blackbox incidents [--since DAYS]` | Lists the incidents the recorder found, oldest first: each one's time, class, count, summary and search fingerprint. Without `--since` it lists all of them. |
 | `blackbox show ID` | Prints one incident in full: why it got its class, its events, the system snapshot and what changed since the incident before, and the samples of the minute before it. |
 | `blackbox doctor [--fix [--crash-key] [--yes]] [--undo]` | Checks whether a crash or freeze will leave evidence and prints the fix for each problem. `--fix` applies the recommended dump settings and `--undo` puts the previous values back; both need an elevated prompt. |
-| `blackbox analyze DUMP [--timeout SECONDS]` | Runs the debugger's `!analyze -v` on a dump and prints the bug check, failure bucket, faulting module and version, process and stack. Needs WinDbg. |
+| `blackbox analyze DUMP` | Runs the debugger's `!analyze -v` on a dump and prints the bug check, failure bucket, faulting module and version, process and stack. Needs WinDbg. |
 | `blackbox install` | Copies the program to `%ProgramFiles%\blackbox`, registers that copy as the service and starts it. Needs an elevated prompt. |
 | `blackbox uninstall` | Stops and removes the service and the copy, keeping the ring and log. Needs an elevated prompt. |
 | `blackbox service` | The service's entry point. The service control manager runs it; from a prompt it fails. |

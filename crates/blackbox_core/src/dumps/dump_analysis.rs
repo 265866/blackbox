@@ -43,6 +43,9 @@ pub struct DumpAnalysis {
 pub struct NoAnalysis {
     /// The line that says why, or a description when no line does.
     pub reason: String,
+    /// Whether the debugger couldn't load the right symbols, as without the symbol server, so a
+    /// later run may give an analysis.
+    pub wrong_symbols: bool,
 }
 
 impl DumpAnalysis {
@@ -53,7 +56,9 @@ impl DumpAnalysis {
     /// # Errors
     ///
     /// Returns the debugger's error line, such as `Could not open dump file`, when the output
-    /// holds neither a failure bucket nor a bug check or exception code.
+    /// holds neither a failure bucket nor a bug check or exception code, and the failure bucket
+    /// when it starts with `WRONG_SYMBOLS`, the debugger's mark of an analysis on the wrong
+    /// symbols.
     pub fn parse(output: &str) -> Result<Self, NoAnalysis> {
         let mut analysis = Self::default();
         let mut parameters: [Option<String>; 4] = Default::default();
@@ -95,56 +100,50 @@ impl DumpAnalysis {
         {
             analysis.image_version = module_file_version(output, module);
         }
+        if let Some(bucket) = analysis
+            .failure_bucket
+            .as_deref()
+            .filter(|bucket| bucket.starts_with("WRONG_SYMBOLS"))
+        {
+            return Err(NoAnalysis {
+                reason: format!("the right symbols didn't load ({bucket})"),
+                wrong_symbols: true,
+            });
+        }
         if analysis.failure_bucket.is_none()
             && analysis.bug_check_code.is_none()
             && analysis.exception_code.is_none()
         {
             return Err(NoAnalysis {
                 reason: error_line(output),
+                wrong_symbols: false,
             });
         }
         Ok(analysis)
     }
 
-    /// The words this analysis adds to an incident's search string: the failure bucket, then
-    /// the module and its version, each only when it holds no address.
+    /// The words this analysis adds to an incident's search string: the values of its
+    /// [`grouping_parts`](Self::grouping_parts).
     #[must_use]
     pub fn search_terms(&self) -> Vec<String> {
-        let mut terms = Vec::new();
-        if let Some(bucket) = self
-            .failure_bucket
-            .as_deref()
-            .filter(|value| is_stable(value))
-        {
-            terms.push(bucket.to_owned());
-        }
-        if let Some(module) = self.module.as_deref().filter(|value| is_stable(value)) {
-            terms.push(module.to_owned());
-            if let Some(version) = self
-                .image_version
-                .as_deref()
-                .filter(|value| is_stable(value))
-            {
-                terms.push(version.to_owned());
-            }
-        }
-        terms
+        self.grouping_parts()
+            .iter()
+            .filter_map(|part| part.split_once('=').map(|(_, value)| value.to_owned()))
+            .collect()
     }
 
-    /// The `name=value` parts this analysis adds to an incident's grouping key, from the same
-    /// values as [`search_terms`](Self::search_terms).
+    /// The `name=value` parts this analysis adds to an incident's grouping key: the failure
+    /// bucket, then the module and its version, each only when it holds no address.
     #[must_use]
     pub fn grouping_parts(&self) -> Vec<String> {
+        let stable = |value: Option<&String>| value.filter(|value| is_stable(value)).cloned();
         let mut parts = Vec::new();
-        let stable = |value: &Option<String>| -> Option<String> {
-            value.clone().filter(|value| is_stable(value))
-        };
-        if let Some(bucket) = stable(&self.failure_bucket) {
+        if let Some(bucket) = stable(self.failure_bucket.as_ref()) {
             parts.push(format!("bucket={bucket}"));
         }
-        if let Some(module) = stable(&self.module) {
+        if let Some(module) = stable(self.module.as_ref()) {
             parts.push(format!("module={module}"));
-            if let Some(version) = stable(&self.image_version) {
+            if let Some(version) = stable(self.image_version.as_ref()) {
                 parts.push(format!("image_version={version}"));
             }
         }
@@ -427,6 +426,22 @@ mod tests {
         );
     }
 
+    /// The bucket is the one `cdb` printed for a dump like [`USER_MODE`]'s with its symbol
+    /// server unreachable, without the Windows build string after `X64_`.
+    #[test]
+    fn an_analysis_on_the_wrong_symbols_is_no_analysis() {
+        let bucket = "WRONG_SYMBOLS_X64_TIMESTAMP_560705-010214_A2B84216_ntdll.wrong.symbols.dll!A2B8421626C000";
+        let offline = USER_MODE
+            .replace(
+                "BREAKPOINT_80000003_rundll32.exe!CallRunDllFunction",
+                bucket,
+            )
+            .replace("MODULE_NAME: rundll32", "MODULE_NAME: ntdll_wrong_symbols");
+        let error = DumpAnalysis::parse(&offline).expect_err("no analysis");
+        assert!(error.wrong_symbols, "a later run may load them: {error}");
+        assert!(error.reason.contains(bucket), "{error}");
+    }
+
     #[test]
     fn output_without_an_analysis_says_why() {
         let output = "Microsoft (R) Windows Debugger Version 10.0.29617.1000 AMD64\n\
@@ -434,7 +449,8 @@ mod tests {
         assert_eq!(
             DumpAnalysis::parse(output),
             Err(NoAnalysis {
-                reason: "Could not open dump file [C:\\missing.dmp], Win32 error 0n2".to_owned()
+                reason: "Could not open dump file [C:\\missing.dmp], Win32 error 0n2".to_owned(),
+                wrong_symbols: false,
             }),
             "the error line"
         );

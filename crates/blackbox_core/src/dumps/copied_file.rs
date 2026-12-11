@@ -1,61 +1,65 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-
-use sha2::{Digest, Sha256};
 
 /// How much one read takes while copying or hashing.
 const CHUNK: usize = 1 << 20;
 
-/// A file copied into the archive, with the SHA-256 of its contents, read once for both.
+/// A file copied into the archive under a `.partial` name, with the SHA-256 of its contents,
+/// read once for both.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopiedFile {
     /// The SHA-256 of the contents, in lower-case hexadecimal.
     pub hash: String,
     /// How many bytes were copied.
     pub size: u64,
-    /// Where the copy is.
+    /// Where the copy is: `<name>.partial` in its folder, until [`finish`](Self::finish).
     pub path: PathBuf,
 }
 
 impl CopiedFile {
-    /// Copies `source` into `folder` under `name`, hashing it as it goes. The copy is written
-    /// under a `.partial` name and renamed once complete, so a copy cut short by a crash never
-    /// looks finished; a name already taken gets the hash's first 8 digits before its
-    /// extension.
+    /// Copies `source` into `folder` as `<name>.partial`, hashing it as it goes, so a copy cut
+    /// short by a crash never looks finished.
     ///
     /// # Errors
     ///
     /// Returns the error of reading `source` or writing the copy; a partial copy is removed.
     pub fn copy(source: &Path, folder: &Path, name: &str) -> io::Result<Self> {
         fs::create_dir_all(folder)?;
-        let partial = folder.join(format!("{name}.partial"));
-        let result = copy_into(source, &partial);
-        let Hashed { hash, bytes: size } = match result {
-            Ok(done) => done,
+        let path = folder.join(format!("{name}.partial"));
+        match copy_into(source, &path) {
+            Ok(Hashed { hash, bytes: size }) => Ok(Self { hash, size, path }),
             Err(error) => {
-                if let Err(removal) = fs::remove_file(&partial)
+                if let Err(removal) = fs::remove_file(&path)
                     && removal.kind() != io::ErrorKind::NotFound
                 {
-                    tracing::warn!(path = %partial.display(), %removal, "a partial copy stays");
+                    tracing::warn!(path = %path.display(), %removal, "a partial copy stays");
                 }
-                return Err(error);
+                Err(error)
             }
-        };
-        let mut path = folder.join(name);
-        if path.exists() {
-            let stem = Path::new(name)
-                .file_stem()
-                .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
-            let extension = Path::new(name)
-                .extension()
-                .map_or_else(String::new, |extension| {
-                    format!(".{}", extension.to_string_lossy())
-                });
-            path = folder.join(format!("{stem}-{}{extension}", &hash[..8]));
         }
-        fs::rename(&partial, &path)?;
-        Ok(Self { hash, size, path })
+    }
+
+    /// Renames the partial copy to its name, or, when that is taken, to its name with the
+    /// hash's first 8 digits before its extension, and returns where it went.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of renaming the copy.
+    pub fn finish(&self) -> io::Result<PathBuf> {
+        let name = Path::new(self.path.file_stem().unwrap_or_default());
+        let mut path = self.path.with_file_name(name);
+        if path.exists() {
+            let stem = name.file_stem().unwrap_or_default().to_string_lossy();
+            let extension = name.extension().map_or_else(String::new, |extension| {
+                format!(".{}", extension.to_string_lossy())
+            });
+            path = self
+                .path
+                .with_file_name(format!("{stem}-{}{extension}", &self.hash[..8]));
+        }
+        fs::rename(&self.path, &path)?;
+        Ok(path)
     }
 
     /// The SHA-256 of the first `limit` bytes of `path`, and how many bytes that was: the whole
@@ -65,23 +69,7 @@ impl CopiedFile {
     ///
     /// Returns the error of reading the file.
     pub fn hash_prefix(path: &Path, limit: u64) -> io::Result<Hashed> {
-        let file = File::open(path)?;
-        let mut reader = file.take(limit);
-        let mut hasher = Sha256::new();
-        let mut buffer = vec![0_u8; CHUNK];
-        let mut total = 0_u64;
-        loop {
-            let read = reader.read(&mut buffer)?;
-            if read == 0 {
-                break;
-            }
-            hasher.update(&buffer[..read]);
-            total += u64::try_from(read).unwrap_or(u64::MAX);
-        }
-        Ok(Hashed {
-            hash: hex(&hasher.finalize()),
-            bytes: total,
-        })
+        hash_stream(File::open(path)?.take(limit), io::sink())
     }
 }
 
@@ -97,9 +85,7 @@ pub struct Hashed {
 /// Copies `source` to a new file at `partial`, replacing a partial copy a crash left there,
 /// and returns the contents' SHA-256 and length.
 fn copy_into(source: &Path, partial: &Path) -> io::Result<Hashed> {
-    use std::io::Write as _;
-
-    let mut reader = File::open(source)?;
+    let reader = File::open(source)?;
     if let Err(error) = fs::remove_file(partial)
         && error.kind() != io::ErrorKind::NotFound
     {
@@ -109,6 +95,16 @@ fn copy_into(source: &Path, partial: &Path) -> io::Result<Hashed> {
         .write(true)
         .create_new(true)
         .open(partial)?;
+    let hashed = hash_stream(reader, &mut writer)?;
+    writer.sync_all()?;
+    Ok(hashed)
+}
+
+/// Reads `reader` to its end, writing each chunk to `sink`, and returns the SHA-256 and length
+/// of what it read.
+fn hash_stream(mut reader: impl Read, mut sink: impl Write) -> io::Result<Hashed> {
+    use sha2::{Digest as _, Sha256};
+
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; CHUNK];
     let mut total = 0_u64;
@@ -118,10 +114,9 @@ fn copy_into(source: &Path, partial: &Path) -> io::Result<Hashed> {
             break;
         }
         hasher.update(&buffer[..read]);
-        writer.write_all(&buffer[..read])?;
+        sink.write_all(&buffer[..read])?;
         total += u64::try_from(read).unwrap_or(u64::MAX);
     }
-    writer.sync_all()?;
     Ok(Hashed {
         hash: hex(&hasher.finalize()),
         bytes: total,

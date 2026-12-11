@@ -50,10 +50,8 @@ impl DoctorReport {
         Self {
             checks: vec![
                 dump_type(dump),
-                auto_reboot(dump),
                 always_keep(dump),
                 minidumps_count(dump),
-                dump_paths(dump, machine),
                 page_file(dump, machine),
                 crash_key(&inputs.keyboards),
                 service(&machine.service),
@@ -171,34 +169,6 @@ fn dump_type(dump: &DumpSettings) -> DoctorCheck {
     }
 }
 
-fn auto_reboot(dump: &DumpSettings) -> DoctorCheck {
-    let name = "Restart after a bug check";
-    match dump.auto_reboot {
-        Some(0) => check(
-            name,
-            Verdict::Warn,
-            "no (AutoReboot 0)".to_owned(),
-            "After writing the dump the machine stays on the blue screen until you restart it, \
-             so an unattended crash keeps it down. The dump is written either way.",
-            Some(format!("run `{}` elevated", reg_add("AutoReboot", 1))),
-        ),
-        Some(value) => check(
-            name,
-            Verdict::Ok,
-            format!("yes (AutoReboot {value})"),
-            "Windows restarts once the dump is written, so an unattended crash comes back up.",
-            None,
-        ),
-        None => check(
-            name,
-            Verdict::Ok,
-            "yes, Windows' default, since AutoReboot isn't set".to_owned(),
-            "Windows restarts once the dump is written, so an unattended crash comes back up.",
-            None,
-        ),
-    }
-}
-
 fn always_keep(dump: &DumpSettings) -> DoctorCheck {
     let name = "Keep MEMORY.DMP when space is low";
     if dump.always_keep_memory_dump == Some(1) {
@@ -260,47 +230,6 @@ fn minidumps_count(dump: &DumpSettings) -> DoctorCheck {
             "`blackbox doctor --fix`, or run `{}` elevated",
             reg_add("MinidumpsCount", RECOMMENDED_MINIDUMPS)
         )),
-    )
-}
-
-fn dump_paths(dump: &DumpSettings, machine: &MachineFacts) -> DoctorCheck {
-    let memory = dump
-        .dump_file
-        .as_deref()
-        .map_or_else(|| "not set".to_owned(), |path| path.display().to_string());
-    let memory_state = match machine.memory_dump_size {
-        Some(size) => format!("present, {}", ByteSize(size)),
-        None => "absent".to_owned(),
-    };
-    let minidump = dump
-        .minidump_dir
-        .as_deref()
-        .map_or_else(|| "not set".to_owned(), |path| path.display().to_string());
-    let minidumps = match &machine.minidumps {
-        Ok(count) => format!("{count} small dumps"),
-        Err(error) => format!("not listed: {error}"),
-    };
-    let found =
-        format!("MEMORY.DMP at {memory} ({memory_state}); small dumps in {minidump} ({minidumps})");
-    if dump.dump_file.is_none() || dump.minidump_dir.is_none() {
-        return check(
-            "Dump files",
-            Verdict::Warn,
-            found,
-            "Windows uses %SystemRoot%\\MEMORY.DMP and %SystemRoot%\\Minidump when these aren't \
-             set, but blackbox can't tell where a changed setting would put them.",
-            Some(format!(
-                r#"run `reg add "HKLM\{CRASH_CONTROL_KEY}" /v DumpFile /t REG_EXPAND_SZ /d %SystemRoot%\MEMORY.DMP /f` and the same for MinidumpDir with %SystemRoot%\Minidump, elevated"#
-            )),
-        );
-    }
-    check(
-        "Dump files",
-        Verdict::Ok,
-        found,
-        "Windows overwrites MEMORY.DMP at the next crash; the blackbox service records its \
-         size and hash and copies the small dumps into its archive.",
-        None,
     )
 }
 

@@ -42,10 +42,6 @@ pub(crate) enum Confirm {
     Assume,
 }
 
-/// How long `analyze` gives the debugger when nothing else is asked: 5 minutes, enough for a
-/// first run that downloads the kernel's symbols.
-pub(crate) const ANALYSIS_TIMEOUT: Duration = Duration::from_mins(5);
-
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Invocation {
@@ -83,7 +79,6 @@ pub(crate) enum Invocation {
     Analyze {
         data_dir: Option<PathBuf>,
         dump: PathBuf,
-        timeout: Duration,
     },
     /// Show recent samples.
     Tail {
@@ -145,9 +140,6 @@ impl Invocation {
                     .get_one::<PathBuf>("dump")
                     .cloned()
                     .unwrap_or_default(),
-                timeout: analyze
-                    .get_one::<u64>("timeout")
-                    .map_or(ANALYSIS_TIMEOUT, |&seconds| Duration::from_secs(seconds)),
             },
             Some(("tail", tail)) => Self::Tail {
                 data_dir,
@@ -381,13 +373,6 @@ fn analyze_command() -> Command {
                 .value_parser(PathBufValueParser::new())
                 .help("The dump file, such as a small dump from C:\\Windows\\Minidump"),
         )
-        .arg(
-            Arg::new("timeout")
-                .long("timeout")
-                .value_name("SECONDS")
-                .value_parser(RangedU64ValueParser::<u64>::new().range(10..=3600))
-                .help("Stop the debugger after this many seconds [default: 300]"),
-        )
 }
 
 #[cfg(test)]
@@ -553,29 +538,15 @@ mod tests {
     }
 
     #[test]
-    fn analyze_takes_a_dump_and_a_timeout() {
+    fn analyze_takes_a_dump() {
         assert_eq!(
             parse(&["analyze", r"C:\dumps\a.dmp"]).expect("valid"),
             Invocation::Analyze {
                 data_dir: None,
                 dump: PathBuf::from(r"C:\dumps\a.dmp"),
-                timeout: Duration::from_mins(5),
             },
-            "the default 5 minutes"
-        );
-        assert_eq!(
-            parse(&["analyze", "a.dmp", "--timeout", "60"]).expect("valid"),
-            Invocation::Analyze {
-                data_dir: None,
-                dump: PathBuf::from("a.dmp"),
-                timeout: Duration::from_secs(60),
-            },
-            "a minute"
+            "the dump"
         );
         assert!(parse(&["analyze"]).is_err(), "a dump is needed");
-        assert!(
-            parse(&["analyze", "a.dmp", "--timeout", "1"]).is_err(),
-            "too short"
-        );
     }
 }

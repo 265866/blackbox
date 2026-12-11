@@ -18,7 +18,6 @@ pub fn dump_settings() -> DumpSettings {
     DumpSettings {
         crash_dump_enabled: dword("CrashDumpEnabled"),
         filter_pages: dword("FilterPages"),
-        auto_reboot: dword("AutoReboot"),
         always_keep_memory_dump: dword("AlwaysKeepMemoryDump"),
         minidumps_count: dword("MinidumpsCount"),
         dump_file: path("DumpFile"),

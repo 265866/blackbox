@@ -7,16 +7,13 @@ use std::time::{Duration, Instant};
 
 use blackbox_core::dumps::{AnalysisResult, ArchiveLimits, ArchivePass, ArchiveScan, ScanProblem};
 use blackbox_core::incidents::{Store, StoreAccess};
-use blackbox_core::{Clock as _, SystemClock};
+use blackbox_core::{Clock as _, SystemClock, UtcMicros};
 use blackbox_win::{Debugger, FileAccess, StopEvent};
 
 use crate::analyzing::{self, SYMBOLS_DIR};
 
 /// The archive's folder name in the data directory.
 const ARCHIVE_DIR: &str = "archive";
-
-/// How long the debugger may take on one dump.
-const ANALYSIS_TIMEOUT: Duration = Duration::from_mins(5);
 
 /// How often the archive looks again without a wake: Windows Error Reporting moves reports from
 /// its queue to its archive, and a dump can appear without an event the capture keeps.
@@ -232,26 +229,108 @@ fn analyze_pending(
         }
         let path = archive.join(&dump.stored);
         let started = Instant::now();
-        let result = analyzing::run(debugger, &path, symbols, ANALYSIS_TIMEOUT, &stop);
+        let result = analyzing::run(debugger, &path, symbols, &stop);
         if stop() {
             return;
         }
         match &result {
-            AnalysisResult::Analyzed(analysis) => tracing::info!(
+            Ok(AnalysisResult::Analyzed(analysis)) => tracing::info!(
                 dump = %path.display(),
                 bucket = analysis.failure_bucket.as_deref().unwrap_or("none"),
                 seconds = started.elapsed().as_secs(),
                 "dump analyzed"
             ),
-            AnalysisResult::Failed(reason) => tracing::warn!(
+            Ok(AnalysisResult::Failed(reason)) => tracing::warn!(
                 dump = %path.display(),
                 reason,
                 "dump analysis failed"
             ),
+            Err(reason) => tracing::warn!(
+                dump = %path.display(),
+                reason,
+                "dump analysis put off to the next pass"
+            ),
         }
         let name = debugger.path().display().to_string();
-        if let Err(error) = store.save_analysis(dump.file, &name, &result, clock.utc()) {
-            tracing::warn!(%error, "a dump analysis couldn't be saved");
+        save(store, dump.file, &name, result, clock.utc());
+    }
+}
+
+/// Saves what `debugger` found in the dump of `file`, unless `result` is an error, which may go
+/// away, so that the next pass runs the dump again.
+fn save(
+    store: &mut Store,
+    file: i64,
+    debugger: &str,
+    result: Result<AnalysisResult, String>,
+    now: UtcMicros,
+) {
+    if let Ok(result) = result
+        && let Err(error) = store.save_analysis(file, debugger, &result, now)
+    {
+        tracing::warn!(%error, "a dump analysis couldn't be saved");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{env, fs, process};
+
+    use blackbox_core::UtcMicros;
+    use blackbox_core::dumps::{AnalysisResult, ArchiveKind, NewArchivedFile};
+    use blackbox_core::incidents::{Store, StoreAccess};
+
+    #[test]
+    fn a_result_that_may_go_away_isnt_saved_and_the_dump_is_offered_again() {
+        let dir = env::temp_dir().join(format!("blackbox-archiving-save-{}", process::id()));
+        if dir.exists() {
+            fs::remove_dir_all(&dir).expect("an old test directory should be removable");
         }
+        fs::create_dir(&dir).expect("a test directory");
+        let now = UtcMicros::parse_utc("2026-12-01T13:00:00Z").expect("a valid time");
+        let mut store = Store::open(&dir.join("blackbox.db"), StoreAccess::Write).expect("opens");
+        let file = store
+            .record_archived(
+                &NewArchivedFile {
+                    kind: ArchiveKind::Minidump,
+                    source: r"C:\Windows\Minidump\120126-1-01.dmp".to_owned(),
+                    stored: Some(r"Minidump\120126-1-01.dmp".to_owned()),
+                    size: 10,
+                    modified: now,
+                    hash: "00".repeat(32),
+                    hashed_bytes: None,
+                    note: None,
+                },
+                now,
+            )
+            .expect("stores")
+            .id();
+        super::save(
+            &mut store,
+            file,
+            "cdb.exe",
+            Err("the debugger was still running after 300 s and was stopped".to_owned()),
+            now,
+        );
+        assert_eq!(
+            store.pending_analyses().expect("lists").len(),
+            1,
+            "a timeout isn't stored, so the next pass offers the dump again"
+        );
+        super::save(
+            &mut store,
+            file,
+            "cdb.exe",
+            Ok(AnalysisResult::Failed(
+                "Could not open dump file".to_owned(),
+            )),
+            now,
+        );
+        assert!(
+            store.pending_analyses().expect("lists").is_empty(),
+            "an unreadable dump is stored as failed"
+        );
+        drop(store);
+        fs::remove_dir_all(&dir).expect("the test directory should be removable");
     }
 }

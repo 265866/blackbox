@@ -46,18 +46,12 @@ fn inputs(data_dir: Option<PathBuf>) -> Result<DoctorInputs, Box<dyn Error>> {
         .dump_file
         .clone()
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows\MEMORY.DMP"));
-    let minidumps = dump
-        .minidump_dir
-        .as_deref()
-        .map_or_else(|| Err("MinidumpDir isn't set".to_owned()), count_minidumps);
     let machine = MachineFacts {
         ram_bytes: blackbox_win::installed_memory(),
         kernel_bytes: blackbox_win::kernel_pool_bytes(),
         system_drive: blackbox_win::system_drive(),
         paging_files: blackbox_win::paging_files(),
         dump_volume_free: blackbox_win::free_bytes(&dump_path),
-        memory_dump_size: fs::metadata(&dump_path).ok().map(|metadata| metadata.len()),
-        minidumps,
         service: blackbox_win::service_state(),
         recorder: recorder_state(&location.ring()),
         debugger: Debugger::find().map(|debugger| debugger.path().to_owned()),
@@ -67,23 +61,6 @@ fn inputs(data_dir: Option<PathBuf>) -> Result<DoctorInputs, Box<dyn Error>> {
         keyboards: blackbox_win::keyboard_crash_settings(),
         machine,
     })
-}
-
-/// How many `.dmp` files `folder` holds; listing needs no elevation.
-fn count_minidumps(folder: &Path) -> Result<usize, String> {
-    match fs::read_dir(folder) {
-        Ok(entries) => Ok(entries
-            .flatten()
-            .filter(|entry| {
-                entry
-                    .path()
-                    .extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("dmp"))
-            })
-            .count()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
-        Err(error) => Err(error.to_string()),
-    }
 }
 
 fn recorder_state(ring: &Path) -> RecorderState {

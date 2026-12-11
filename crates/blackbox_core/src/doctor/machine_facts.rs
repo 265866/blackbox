@@ -17,10 +17,6 @@ pub struct MachineFacts {
     pub paging_files: Vec<PagingFile>,
     /// The free bytes on the volume of `DumpFile`.
     pub dump_volume_free: Option<u64>,
-    /// The size of `MEMORY.DMP` when it is there.
-    pub memory_dump_size: Option<u64>,
-    /// How many small dumps `MinidumpDir` holds, or why it couldn't be listed.
-    pub minidumps: Result<usize, String>,
     /// The blackbox service.
     pub service: ServiceState,
     /// The recorder's ring.

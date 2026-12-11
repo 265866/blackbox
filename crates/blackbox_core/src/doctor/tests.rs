@@ -9,15 +9,13 @@ use crate::status_report::WriterPresence;
 
 const GIB: u64 = 1 << 30;
 
-/// The settings the research found on the machine this was built on: automatic dumps, restart
-/// on, `AlwaysKeepMemoryDump` 1, the default 5 small dumps, and right Ctrl + Backspace on
-/// `kbdhid`.
+/// The settings the research found on the machine this was built on: automatic dumps,
+/// `AlwaysKeepMemoryDump` 1, the default 5 small dumps, and right Ctrl + Backspace on `kbdhid`.
 fn this_machine() -> DoctorInputs {
     DoctorInputs {
         dump: DumpSettings {
             crash_dump_enabled: Some(7),
             filter_pages: None,
-            auto_reboot: Some(1),
             always_keep_memory_dump: Some(1),
             minidumps_count: Some(5),
             dump_file: Some(PathBuf::from(r"C:\Windows\MEMORY.DMP")),
@@ -51,8 +49,6 @@ fn this_machine() -> DoctorInputs {
                 sizing: PagingFileSizing::SystemManaged,
             }],
             dump_volume_free: Some(500 * GIB),
-            memory_dump_size: None,
-            minidumps: Ok(5),
             service: ServiceState::Running,
             recorder: RecorderState::Newest {
                 age: Duration::from_millis(300),
@@ -119,23 +115,6 @@ fn each_dump_type_gets_its_verdict() {
 }
 
 #[test]
-fn auto_reboot_off_warns() {
-    let mut inputs = this_machine();
-    inputs.dump.auto_reboot = Some(0);
-    assert_eq!(
-        verdict(&inputs, "Restart after a bug check"),
-        Verdict::Warn,
-        "0"
-    );
-    inputs.dump.auto_reboot = None;
-    assert_eq!(
-        verdict(&inputs, "Restart after a bug check"),
-        Verdict::Ok,
-        "unset"
-    );
-}
-
-#[test]
 fn always_keep_memory_dump_warns_unless_set_or_no_memory_dump_is_written() {
     let name = "Keep MEMORY.DMP when space is low";
     let mut inputs = this_machine();
@@ -165,17 +144,6 @@ fn small_dumps_kept_warns_at_the_default_or_fewer() {
         inputs.dump.minidumps_count = value;
         assert_eq!(verdict(&inputs, name), expected, "MinidumpsCount {value:?}");
     }
-}
-
-#[test]
-fn unset_dump_paths_warn() {
-    let mut inputs = this_machine();
-    inputs.dump.minidump_dir = None;
-    assert_eq!(
-        verdict(&inputs, "Dump files"),
-        Verdict::Warn,
-        "no MinidumpDir"
-    );
 }
 
 #[test]

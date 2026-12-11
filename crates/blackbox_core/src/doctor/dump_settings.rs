@@ -12,8 +12,6 @@ pub struct DumpSettings {
     pub crash_dump_enabled: Option<u32>,
     /// `FilterPages`, which with `CrashDumpEnabled` 1 makes an active memory dump.
     pub filter_pages: Option<u32>,
-    /// `AutoReboot`: restart after writing the dump.
-    pub auto_reboot: Option<u32>,
     /// `AlwaysKeepMemoryDump`: keep `MEMORY.DMP` at the next boot even when the disk is low on
     /// space.
     pub always_keep_memory_dump: Option<u32>,

@@ -90,24 +90,20 @@ impl Store {
             .map_err(StoreError::sqlite("looking up an archived file"))
     }
 
-    /// The incident a file Windows keeps at `source`, of `kind` and written at `modified`,
-    /// belongs to, as [`link_archived_files`](Self::link_archived_files) finds it, so its copy
-    /// can go in that incident's folder.
+    /// Whether a file with the SHA-256 `hash` is archived already.
     ///
     /// # Errors
     ///
-    /// Returns an error when `SQLite` fails.
-    pub fn incident_for_source(
-        &self,
-        source: &str,
-        kind: ArchiveKind,
-        modified: UtcMicros,
-    ) -> Result<Option<i64>, StoreError> {
-        let action = "matching a file to its incident";
-        let named = NamedPaths::load(&self.connection).map_err(StoreError::sqlite(action))?;
-        let incidents = incidents_of(&self.connection, &named, &normalize(source), kind, modified)
-            .map_err(StoreError::sqlite(action))?;
-        Ok(incidents.first().copied())
+    /// Returns an error when `SQLite` fails or the database predates the archive.
+    pub fn knows_archived_hash(&self, hash: &str) -> Result<bool, StoreError> {
+        self.require_archive()?;
+        self.connection
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM archived_files WHERE hash = ?1)",
+                params![hash],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::sqlite("looking up an archived file"))
     }
 
     /// Stores `file` as archived at `now`, or, when a file with its hash is stored already,
