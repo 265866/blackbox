@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, Row, Transaction, params};
+use rusqlite::{Connection, OpenFlags, Row, Transaction, TransactionBehavior, params};
 
 use crate::decode::{EventMessage, EventRecord, Fingerprint};
 use crate::incidents::boot_evidence::BootEvidence;
@@ -157,6 +157,10 @@ impl Store {
     /// Opens the database at `path` for `access`. A writer creates it and its schema if it is
     /// missing; a reader refuses a missing database or one without a schema.
     ///
+    /// A writer's transactions take the write lock when they begin. `SQLite` fails a transaction
+    /// that read first and then writes while another connection writes, without waiting out the
+    /// busy timeout, and the recorder's capture and archive threads each hold a connection.
+    ///
     /// # Errors
     ///
     /// Returns an error when `SQLite` can't open the file or create the schema, or the schema
@@ -171,8 +175,11 @@ impl Store {
             StoreAccess::Write => OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
             StoreAccess::Read => OpenFlags::SQLITE_OPEN_READ_ONLY,
         } | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let connection = Connection::open_with_flags(path, flags)
+        let mut connection = Connection::open_with_flags(path, flags)
             .map_err(StoreError::sqlite("opening the database"))?;
+        if access == StoreAccess::Write {
+            connection.set_transaction_behavior(TransactionBehavior::Immediate);
+        }
         connection
             .busy_timeout(Duration::from_secs(5))
             .and_then(|()| connection.pragma_update(None, "foreign_keys", true))
