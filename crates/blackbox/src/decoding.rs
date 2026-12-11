@@ -7,10 +7,15 @@ use blackbox_win::{LocalZone, SystemMessages};
 
 use crate::invocation::DecodeOutput;
 use crate::reading;
+use crate::terminal::Terminal;
 
 /// `blackbox decode`: the WHEA errors, bug checks and unexpected restarts in the System log,
 /// decoded and fingerprinted, oldest first.
-pub(crate) fn decode(since: Option<Duration>, output: DecodeOutput) -> Result<(), Box<dyn Error>> {
+pub(crate) fn decode(
+    since: Option<Duration>,
+    output: DecodeOutput,
+    terminal: Option<Terminal>,
+) -> Result<(), Box<dyn Error>> {
     use std::io::Write as _;
 
     let query = CrashQuery { since };
@@ -36,15 +41,20 @@ pub(crate) fn decode(since: Option<Duration>, output: DecodeOutput) -> Result<()
     let mut out = io::stdout().lock();
     match output {
         DecodeOutput::Json => writeln!(out, "{}", report.to_json())?,
-        DecodeOutput::Text if events.is_empty() => writeln!(
-            out,
-            "No WHEA-Logger, BugCheck 1001 or Kernel-Power 41 events in the System log{}.",
-            since.map_or_else(String::new, |since| format!(
-                " in the last {} days",
-                since.as_secs() / 86_400
-            ))
-        )?,
-        DecodeOutput::Text => write!(out, "{report}")?,
+        DecodeOutput::Text => {
+            if let Some(terminal) = terminal {
+                terminal.title(&mut out, "System log")?;
+            }
+            if events.is_empty() {
+                let text = format!(
+                    "No WHEA-Logger, BugCheck 1001 or Kernel-Power 41 events in the System log{}.\n",
+                    reading::time_range(since)
+                );
+                Terminal::report(terminal, &mut out, text)?;
+            } else {
+                Terminal::report(terminal, &mut out, report)?;
+            }
+        }
     }
     drop(out);
     let mut err = io::stderr().lock();

@@ -1,5 +1,6 @@
 use crate::channel::ChannelId;
 use crate::mono_nanos::MonoNanos;
+use crate::unit::Unit;
 use crate::utc_micros::UtcMicros;
 
 /// Every channel's value at one tick of the fast lane.
@@ -24,6 +25,32 @@ pub struct SampleReading {
     /// it is read, such as NVML power every 250 ms, repeats its value with a growing age rather
     /// than looking fresh.
     pub age_ms: u32,
+}
+
+impl SampleReading {
+    /// The reading at the precision of its channel, without the unit or age.
+    #[must_use]
+    pub fn value_text(self, unit: Unit) -> String {
+        let value = f64::from(self.value);
+        match unit {
+            Unit::Flags => format!("0x{:x}", flags(value)),
+            Unit::Megahertz | Unit::Rpm => format!("{value:.0}"),
+            Unit::Gibibytes | Unit::Milliseconds => format!("{value:.2}"),
+            Unit::Volts => format!("{value:.3}"),
+            Unit::Count if value.fract() == 0.0 => format!("{value:.0}"),
+            Unit::Watts | Unit::Percent | Unit::Celsius | Unit::Count => format!("{value:.1}"),
+        }
+    }
+}
+
+/// A flags value as the bits it holds.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "flag values are stored as whole non-negative floats, so the integer is exact"
+)]
+fn flags(value: f64) -> u64 {
+    value.max(0.0) as u64
 }
 
 /// A [`Sample`] as the ring holds it, numbered.

@@ -50,6 +50,65 @@ fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+/// The visible text of a forced terminal capture on the default 80-column screen.
+fn screen(output: &Output) -> String {
+    assert!(
+        output.status.success(),
+        "the command should succeed: {output:?}"
+    );
+    let ansi = stdout(output);
+    assert!(ansi.contains("\x1b["), "expected color: {ansi}");
+    let mut parts = ansi.split("\x1b[");
+    let mut visible = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let (_, text) = part.split_once('m').expect("a complete style sequence");
+        visible.push_str(text);
+    }
+    for line in visible.lines() {
+        assert!(
+            line.chars().count() < 80,
+            "line wraps at 80 columns: {line}"
+        );
+    }
+    visible
+}
+
+#[test]
+fn the_start_page_offers_a_short_recording_and_help_lists_real_commands() {
+    let start = screen(&run(&["--color", "always"]));
+    assert!(
+        start.contains(r"blackbox run --data-dir .\capture --duration 10"),
+        "{start}"
+    );
+    assert!(start.contains("blackbox --help"), "{start}");
+    assert!(!start.contains("error:"), "{start}");
+    let help = screen(&run(&["--color=always", "--help"]));
+    for command in [
+        "blackbox status",
+        "blackbox show <ID>",
+        "blackbox doctor",
+        "blackbox install",
+    ] {
+        assert!(help.contains(command), "{help}");
+    }
+    assert!(!help.contains("-worker"), "{help}");
+    let plain = run(&["--color", "never", "--help"]);
+    assert!(plain.status.success(), "{plain:?}");
+    assert!(!stdout(&plain).contains('\x1b'), "plain help: {plain:?}");
+    assert_eq!(
+        run(&["--color", "sometimes", "status"]).status.code(),
+        Some(2)
+    );
+    assert_eq!(run(&[]).status.code(), Some(2), "a pipe still gets usage");
+    let missing = run(&["--color=always", "--data-dir", "."]);
+    assert_eq!(
+        missing.status.code(),
+        Some(2),
+        "an explicit directory needs a command"
+    );
+    assert!(!String::from_utf8_lossy(&missing.stderr).contains("-worker"));
+}
+
 #[test]
 fn version_prints_the_version_line_and_succeeds() {
     let output = run(&["--version"]);
@@ -92,6 +151,23 @@ fn a_timed_run_stops_cleanly_and_its_samples_read_back() {
         "{report}"
     );
     assert!(report.contains("  sampler.interval"), "{report}");
+    assert!(!report.contains('\x1b'), "{report}");
+
+    let summary = screen(&run_in(&scratch.0, &["status", "--color", "always"]));
+    assert!(summary.contains("Stopped cleanly"), "{summary}");
+    assert!(summary.contains("sampler interval"), "{summary}");
+    assert!(summary.contains("blackbox status --all"), "{summary}");
+    let all = screen(&run_in(&scratch.0, &["--color=always", "status", "--all"]));
+    assert!(
+        all.contains("sampler.interval") && all.contains("ring.commit"),
+        "{all}"
+    );
+    let missing = screen(&run_in(
+        &scratch.0,
+        &["tail", "--channel", "no.such.sensor", "--color=always"],
+    ));
+    assert!(missing.contains("No channels match"), "{missing}");
+    assert!(missing.contains("blackbox status --all"), "{missing}");
 
     let tail = run_in(
         &scratch.0,
@@ -184,6 +260,74 @@ fn status_without_a_ring_says_how_to_start_one() {
 }
 
 #[test]
+fn an_incident_with_many_sensors_repeats_the_times_for_each_group() {
+    use blackbox_core::incidents::{BootPass, Store, StoreAccess};
+    use blackbox_core::{
+        Catalog, Channel, MonoNanos, Prominence, Sample, SampleFrame, SampleReading, SessionEnd,
+        Unit, UtcMicros,
+    };
+
+    let scratch = ScratchDir::new("wide-incident");
+    let mut store = Store::open(&scratch.0.join("blackbox.db"), StoreAccess::Write).expect("open");
+    let last = UtcMicros::from_micros(1_000_000);
+    let incidents = store
+        .classify_boots(&BootPass {
+            recording: Some(SessionEnd::Unclean {
+                last_alive: Some(last),
+            }),
+            current_boot: Some(UtcMicros::from_micros(0)),
+            now: UtcMicros::from_micros(2_000_000),
+        })
+        .expect("a recorder stopped");
+    let catalog = Catalog {
+        channels: (0..5)
+            .map(|pin| {
+                Channel::new(
+                    &format!("board.0.voltage.{pin}"),
+                    Unit::Volts,
+                    "board",
+                    Prominence::Summary,
+                )
+            })
+            .collect(),
+        sources: Vec::new(),
+    };
+    let frame = SampleFrame {
+        seq: 1,
+        session: 1,
+        sample: Sample {
+            mono: MonoNanos::ZERO,
+            utc: last,
+            readings: catalog
+                .channels
+                .iter()
+                .map(|channel| SampleReading {
+                    channel: channel.id,
+                    value: 1.234,
+                    age_ms: 0,
+                })
+                .collect(),
+        },
+    };
+    let id = incidents[0];
+    store
+        .attach_samples(id, Some(&catalog), &[frame])
+        .expect("attached");
+    drop(store);
+    let overview = screen(&run_in(&scratch.0, &["incidents", "--color=always"]));
+    assert!(
+        overview.contains(&format!("blackbox show {id}")),
+        "{overview}"
+    );
+    let shown = screen(&run_in(
+        &scratch.0,
+        &["show", &id.to_string(), "--color=always"],
+    ));
+    assert_eq!(shown.matches("time  ").count(), 2, "{shown}");
+    assert_eq!(shown.matches("1.234").count(), 5, "{shown}");
+}
+
+#[test]
 fn decode_reads_the_system_log_as_text_and_json() {
     let text = run(&["decode", "--since", "36500"]);
     assert!(text.status.success(), "decode should exit 0: {text:?}");
@@ -202,6 +346,14 @@ fn decode_reads_the_system_log_as_text_and_json() {
         printed.starts_with('[') && printed.trim_end().ends_with(']'),
         "a JSON array: {printed}"
     );
+    let capture = run(&["decode", "--json", "--since", "1", "--color", "always"]);
+    assert!(capture.status.success(), "{capture:?}");
+    let json = stdout(&capture);
+    assert!(
+        json.starts_with('[') && json.trim_end().ends_with(']'),
+        "{json}"
+    );
+    assert!(!json.contains('\x1b'), "JSON must have no color: {json}");
 }
 
 #[test]
@@ -227,6 +379,15 @@ fn doctor_prints_every_check_and_changes_nothing() {
             "the report should hold {name:?}:\n{text}"
         );
     }
+    let summary = screen(&run_in(&scratch.0, &["doctor", "--color=always"]));
+    assert!(summary.contains("Recorder: no ring at"), "{summary}");
+    assert!(summary.contains("Nothing was changed."), "{summary}");
+    assert!(summary.contains("blackbox doctor --all"), "{summary}");
+    let full = screen(&run_in(&scratch.0, &["doctor", "--color=always", "--all"]));
+    assert!(
+        full.contains("Nothing has recorded into this data directory."),
+        "{full}"
+    );
     assert!(
         fs::read_dir(&scratch.0)
             .expect("the scratch directory reads")

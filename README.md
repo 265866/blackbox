@@ -92,8 +92,8 @@ check a download.
    blackbox status
    ```
 
-   `Recorder:` says `recording`, and `Newest sample:` is less than a second old. Each command
-   exits 0 on success and 1 on an error.
+   Look for a running recorder and a sample less than a second old. The terminal shows
+   recent trends by sensor. Run `blackbox status --all` for the complete channel list.
 
 4. Print the last 5 seconds:
 

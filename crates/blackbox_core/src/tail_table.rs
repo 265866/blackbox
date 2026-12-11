@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::fmt::{self, Display, Formatter};
+use std::ops::Range;
 
 use crate::channel::{ChannelId, Prominence};
 use crate::ring::Catalog;
@@ -13,6 +14,7 @@ use crate::utc_micros::UtcOffset;
 pub struct TailTable {
     columns: Vec<Column>,
     rows: Vec<Vec<String>>,
+    width: usize,
 }
 
 /// Which channels a [`TailTable`] shows, and how.
@@ -105,13 +107,31 @@ impl TailTable {
             }
             rows.push(row);
         }
-        Self { columns, rows }
+        Self {
+            columns,
+            rows,
+            width: usize::MAX,
+        }
+    }
+
+    /// Fits as many channels as possible beside the time column, repeating the timestamps
+    /// for each group. A single channel wider than the available space stays intact.
+    #[must_use]
+    pub fn with_width(mut self, columns: usize) -> Self {
+        self.width = columns;
+        self
     }
 
     /// Whether the table has no rows.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
+    }
+
+    /// The number of matching channels, excluding the time column.
+    #[must_use]
+    pub fn channel_count(&self) -> usize {
+        self.columns.len() - 1
     }
 }
 
@@ -139,26 +159,48 @@ impl Display for TailTable {
             .iter()
             .map(|column| column.unit.as_str())
             .collect();
-        write_row(f, &widths, &headings)?;
-        write_row(f, &widths, &units)?;
-        for row in &self.rows {
-            let cells: Vec<&str> = row.iter().map(String::as_str).collect();
-            write_row(f, &widths, &cells)?;
+        let mut first = 1;
+        loop {
+            let mut end = first;
+            let mut used = widths[0];
+            while end < widths.len() {
+                used += widths[end] + 2;
+                if used > self.width && end > first {
+                    break;
+                }
+                end += 1;
+            }
+            write_row(f, &widths, &headings, first..end)?;
+            write_row(f, &widths, &units, first..end)?;
+            for row in &self.rows {
+                write_row(f, &widths, row, first..end)?;
+            }
+            if end == widths.len() {
+                return Ok(());
+            }
+            writeln!(f)?;
+            first = end;
         }
-        Ok(())
     }
 }
 
 /// One line of the table, the first cell left-aligned and the rest right-aligned.
-fn write_row(f: &mut Formatter<'_>, widths: &[usize], cells: &[&str]) -> fmt::Result {
-    let mut line = String::new();
-    for (index, (cell, &width)) in cells.iter().zip(widths).enumerate() {
-        let padded = if index == 0 {
-            format!("{cell:<width$}")
-        } else {
-            format!("  {cell:>width$}")
-        };
-        line.push_str(&padded);
+fn write_row(
+    f: &mut Formatter<'_>,
+    widths: &[usize],
+    cells: &[impl AsRef<str>],
+    columns: Range<usize>,
+) -> fmt::Result {
+    use std::fmt::Write as _;
+
+    let mut line = format!("{:<width$}", cells[0].as_ref(), width = widths[0]);
+    for index in columns {
+        write!(
+            line,
+            "  {:>width$}",
+            cells[index].as_ref(),
+            width = widths[index]
+        )?;
     }
     writeln!(f, "{}", line.trim_end())
 }
@@ -213,31 +255,14 @@ fn channel_columns(
 
 /// A value as the table shows it, with the precision its unit needs.
 fn cell(unit: Option<Unit>, reading: SampleReading, ages: AgeDisplay) -> String {
-    let value = f64::from(reading.value);
-    let text = match unit {
-        Some(Unit::Flags) => format!("0x{:x}", flags(value)),
-        Some(Unit::Megahertz | Unit::Rpm) => format!("{value:.0}"),
-        Some(Unit::Gibibytes | Unit::Milliseconds) => format!("{value:.2}"),
-        Some(Unit::Volts) => format!("{value:.3}"),
-        Some(Unit::Count) if value.fract() == 0.0 => format!("{value:.0}"),
-        Some(Unit::Watts | Unit::Percent | Unit::Celsius | Unit::Count) | None => {
-            format!("{value:.1}")
-        }
-    };
+    let text = unit.map_or_else(
+        || format!("{:.1}", reading.value),
+        |unit| reading.value_text(unit),
+    );
     match ages {
         AgeDisplay::Hide => text,
         AgeDisplay::Show => format!("{text} ({:.1}s)", f64::from(reading.age_ms) / 1000.0),
     }
-}
-
-/// A flags value as the bits it holds.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "flag values are stored as whole non-negative floats, so the integer is exact"
-)]
-fn flags(value: f64) -> u64 {
-    value.max(0.0) as u64
 }
 
 #[cfg(test)]
@@ -308,6 +333,32 @@ mod tests {
              00:00:00.200        7.0\n",
             "a time column and the one summary channel"
         );
+    }
+
+    #[test]
+    fn a_narrow_table_repeats_the_times_for_every_group_of_channels() {
+        let options = TailOptions {
+            columns: TailColumns::All,
+            ..TailOptions::default()
+        };
+        let table = TailTable::new(
+            &[frame(1, 65.25)],
+            Some(&catalog()),
+            &options,
+            &UtcOffset::UTC,
+        );
+        let text = table.with_width(25).to_string();
+        assert_eq!(text.matches("00:00:00.100").count(), 3, "{text}");
+        assert!(text.lines().all(|line| line.len() <= 25), "{text}");
+        assert!(
+            text.contains("cpu.power") && text.contains("65.2"),
+            "{text}"
+        );
+        assert!(
+            text.contains("gpu.reasons") && text.contains("0x4"),
+            "{text}"
+        );
+        assert!(text.contains("#000000ab") && text.contains("2.0"), "{text}");
     }
 
     #[test]
