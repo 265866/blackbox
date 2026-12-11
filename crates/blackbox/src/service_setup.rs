@@ -11,6 +11,9 @@ use crate::data_location::DataLocation;
 /// The executable's name in `%ProgramFiles%\blackbox`.
 const EXECUTABLE: &str = "blackbox.exe";
 
+/// `ERROR_SERVICE_EXISTS`: the service control manager already has a `blackbox` service.
+const SERVICE_EXISTS: i32 = 1073;
+
 /// How often, and how long apart, `uninstall` tries to delete the installed executable while
 /// the stopped service's process exits.
 const REMOVE_ATTEMPTS: u32 = 10;
@@ -37,7 +40,8 @@ pub(crate) fn install() -> Result<(), Box<dyn Error>> {
         })?;
     }
     blackbox_win::register_event_source()?;
-    blackbox_win::install_service(&installed)?;
+    blackbox_win::install_service(&installed)
+        .map_err(|error| service_failure("registering the service", &error))?;
     writeln!(
         io::stdout().lock(),
         "Installed and started the {} service, running {}.\nIt records into {} and starts with \
@@ -53,7 +57,8 @@ pub(crate) fn install() -> Result<(), Box<dyn Error>> {
 /// `install` copied, keeping the ring and the log.
 pub(crate) fn uninstall() -> Result<(), Box<dyn Error>> {
     require_elevation("uninstall")?;
-    let had_service = blackbox_win::uninstall_service()?;
+    let had_service = blackbox_win::uninstall_service()
+        .map_err(|error| service_failure("removing the service", &error))?;
     blackbox_win::unregister_event_source()?;
     let dir = blackbox_win::program_files_dir()?;
     let removal = remove_installed(&dir)?;
@@ -163,6 +168,22 @@ fn remove_with_retries(path: &Path) -> Result<(), Box<dyn Error>> {
     }
 }
 
+/// What failed in a service control manager call, from the Windows error it holds: the
+/// `windows-service` error's own text is only "IO error in winapi call". An existing service,
+/// such as one whose program a restart deleted, gets the commands that replace it.
+fn service_failure(action: &str, error: &(dyn Error + 'static)) -> String {
+    let cause = error.source().unwrap_or(error);
+    let exists = cause
+        .downcast_ref::<io::Error>()
+        .and_then(io::Error::raw_os_error)
+        == Some(SERVICE_EXISTS);
+    if exists {
+        format!("{action} failed: {cause}. Run `blackbox uninstall`, then `blackbox install` again")
+    } else {
+        format!("{action} failed: {cause}")
+    }
+}
+
 /// Whether `first` and `second` both exist and are the same file.
 fn is_same_file(first: &Path, second: &Path) -> bool {
     match (fs::canonicalize(first), fs::canonicalize(second)) {
@@ -189,7 +210,56 @@ mod tests {
     use std::process::{Command, Stdio};
     use std::{env, fs, process};
 
+    use std::error::Error;
+    use std::fmt::{self, Display, Formatter};
+    use std::io;
+
     use super::{EXECUTABLE, Removal};
+
+    /// A wrapper whose text says nothing, as the `windows-service` crate's errors do, holding the
+    /// Windows error as its source.
+    #[must_use]
+    #[derive(Debug)]
+    struct Opaque(io::Error);
+
+    impl Display for Opaque {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("IO error in winapi call")
+        }
+    }
+
+    impl Error for Opaque {
+        fn source(&self) -> Option<&(dyn Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    #[test]
+    fn a_service_failure_names_the_windows_error() {
+        let exists = super::service_failure(
+            "registering the service",
+            &Opaque(io::Error::from_raw_os_error(super::SERVICE_EXISTS)),
+        );
+        assert!(
+            exists.starts_with("registering the service failed: ")
+                && exists.contains("(os error 1073)")
+                && exists.ends_with("Run `blackbox uninstall`, then `blackbox install` again"),
+            "{exists}"
+        );
+        let denied = super::service_failure(
+            "removing the service",
+            &Opaque(io::Error::from_raw_os_error(5)),
+        );
+        assert!(
+            denied.contains("(os error 5)") && !denied.contains("uninstall"),
+            "{denied}"
+        );
+        let plain = super::service_failure("registering the service", &io::Error::other("why"));
+        assert_eq!(
+            plain, "registering the service failed: why",
+            "an error with no source"
+        );
+    }
 
     fn scratch(test: &str) -> PathBuf {
         let dir = env::temp_dir().join(format!("blackbox-setup-{test}-{}", process::id()));
