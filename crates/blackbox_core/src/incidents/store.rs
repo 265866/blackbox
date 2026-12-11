@@ -41,8 +41,10 @@ pub const RING_REACH: Duration = Duration::from_mins(30);
 /// How many of an incident's events `detail` reads; a storm's others are counted.
 const DETAIL_EVENTS: i64 = 50;
 
-/// How far from a snapshot's boot time the boot's Kernel-General 12 event may be logged.
-const BOOT_MATCH: Duration = Duration::from_mins(5);
+/// How far apart two readings of one boot's time may be: the snapshots of each recorder start
+/// (milliseconds apart) and the boot's Kernel-General 12 event (about a second). Boots are
+/// further apart than this, so it never joins two.
+const BOOT_MATCH: Duration = Duration::from_secs(10);
 
 /// Version 1: the captured events and their bookmarks, the system snapshots, the incidents
 /// with their events and copied samples, and the boots already classified.

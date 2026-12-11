@@ -935,6 +935,58 @@ fn an_event_takes_the_snapshot_of_the_recorder_session_it_happened_in() {
 }
 
 #[test]
+fn boots_minutes_apart_keep_their_own_snapshots() {
+    let dir = scratch("close-boots");
+    let mut store = open(&dir);
+    Timeline {
+        before: &[],
+        after: &[],
+    }
+    .store(&mut store);
+    let boot = at(BOOT);
+    let reboot = boot.plus(Duration::from_mins(4));
+    for (taken, booted, microcode) in [
+        (boot.plus(Duration::from_mins(1)), boot, "0x1"),
+        (reboot.plus(Duration::from_mins(2)), reboot, "0x2"),
+    ] {
+        let mut snapshot = SystemSnapshot::new(taken, Some(booted));
+        snapshot.set("cpu.signature", "906ED");
+        snapshot.set("cpu.microcode", microcode);
+        store.insert_snapshot(&snapshot).expect("stores");
+    }
+    store_events(
+        &mut store,
+        "System",
+        &[
+            whea("2026-12-01T11:59:00.0000000Z", 20),
+            whea("2026-12-01T12:04:30.0000000Z", 21),
+        ],
+    );
+    let incidents = store.incidents(None).expect("lists");
+    let keys: Vec<&str> = incidents
+        .iter()
+        .map(|incident| incident.fingerprint.grouping_key.as_str())
+        .collect();
+    assert!(
+        keys[0].ends_with("|microcode=0x1") || keys[0].ends_with("|microcode=unknown"),
+        "a minute before a boot is the session before it, never the next one: {}",
+        keys[0]
+    );
+    assert!(
+        !keys[0].ends_with("|microcode=0x2"),
+        "never the session after: {}",
+        keys[0]
+    );
+    assert!(
+        keys[1].ends_with("|microcode=0x2"),
+        "early in a boot that came 4 minutes after the last, before its own snapshot: {}",
+        keys[1]
+    );
+    drop(store);
+    fs::remove_dir_all(&dir).expect("the test directory should be removable");
+}
+
+#[test]
 fn a_reader_meeting_an_unfinished_write_is_told_to_start_the_recorder() {
     let error = StoreError::sqlite("listing incidents")(rusqlite::Error::SqliteFailure(
         ffi::Error::new(ffi::SQLITE_READONLY_ROLLBACK),
