@@ -20,12 +20,14 @@ mod igcl_telemetry;
 pub mod incidents;
 mod mono_nanos;
 mod nvme_health;
+pub mod pawnio;
 mod pci_location;
 mod read_cost;
 mod recorder;
 mod ring;
 mod sample;
 mod schedule;
+mod settings;
 mod source;
 mod status_report;
 mod tail_table;
@@ -55,6 +57,7 @@ pub use ring::{
     RingError, RingSnapshot, RingWriter, SessionEnd, SessionInfo,
 };
 pub use sample::{Sample, SampleFrame, SampleReading};
+pub use settings::{PawnioSetting, SETTINGS_FILE, Settings, SettingsError};
 pub use source::{Source, SourceCadence, SourceError, SourceReport, SourceState};
 pub use status_report::{StatusReport, WriterPresence};
 pub use tail_table::{AgeDisplay, TailColumns, TailOptions, TailTable};
