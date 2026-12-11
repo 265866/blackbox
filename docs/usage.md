@@ -103,7 +103,7 @@ then restart. `--fix` keeps them in `doctor-undo.txt` in the data directory.
 | Crash key | A keyboard driver has `CrashOnCtrlScroll` or a `crashdump` combination. It names the combination, decoded from `Dump1Keys` and `Dump2Key` with Microsoft's scan code table. |
 | blackbox service | It is installed and running. |
 | Recorder | A recorder writes the ring, and its newest sample is at most 5 seconds old. |
-| Debugger for dump analysis | `cdb.exe` from WinDbg or the Windows SDK's Debugging Tools is installed. |
+| Debugger for dump analysis | The WinDbg app, which provides `cdb.exe`, is installed from the Store or with `winget install Microsoft.WinDbg`. |
 | Free space for MEMORY.DMP | The dump's volume has room for the dump at the next boot. |
 
 A crash key works from the restart after it was set. A PS/2 keyboard works in more freezes than

@@ -605,7 +605,7 @@ fn debugger(machine: &MachineFacts) -> DoctorCheck {
         None => check(
             name,
             Verdict::Warn,
-            "cdb.exe not found in WinDbg or the Windows SDK's Debugging Tools".to_owned(),
+            "the WinDbg app, which provides cdb.exe, isn't installed".to_owned(),
             "Dumps are archived but not analyzed, so incidents get no failure bucket or faulting \
              module.",
             Some("install WinDbg, such as with `winget install Microsoft.WinDbg`".to_owned()),

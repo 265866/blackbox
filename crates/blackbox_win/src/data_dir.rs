@@ -26,8 +26,7 @@ use windows_sys::Win32::System::WindowsProgramming::{
     FILE_RENAME_FLAG_POSIX_SEMANTICS, FILE_RENAME_FLAG_REPLACE_IF_EXISTS,
 };
 use windows_sys::Win32::UI::Shell::{
-    FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, KF_FLAG_DEFAULT,
-    SHGetKnownFolderPath,
+    FOLDERID_ProgramData, FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
 };
 use windows_sys::core::{GUID, PWSTR};
 
@@ -58,13 +57,13 @@ pub fn program_files_dir() -> Result<PathBuf, DataDirError> {
     Ok(known_folder(&FOLDERID_ProgramFiles)?.join("blackbox"))
 }
 
-/// The `Program Files` folders, 64-bit and 32-bit, which only an administrator can change.
+/// `%ProgramFiles%\WindowsApps`, where Windows installs packaged apps, which only
+/// `TrustedInstaller` can change.
 #[must_use]
-pub(crate) fn program_files_roots() -> Vec<PathBuf> {
-    [&FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX86]
-        .into_iter()
-        .filter_map(|id| known_folder(id).ok())
-        .collect()
+pub(crate) fn windows_apps_dir() -> Option<PathBuf> {
+    known_folder(&FOLDERID_ProgramFiles)
+        .ok()
+        .map(|folder| folder.join("WindowsApps"))
 }
 
 /// The path of the known folder `id`, from the machine's settings rather than an environment

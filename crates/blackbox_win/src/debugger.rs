@@ -16,19 +16,13 @@ const PACKAGES_KEY: &str = r"SOFTWARE\Classes\Local Settings\Software\Microsoft\
 const WINDBG_PREFIX: &str = "Microsoft.WinDbg_";
 const WINDBG_SUFFIX: &str = "_x64__8wekyb3d8bbwe";
 
-/// Where the Windows SDK records its folder, as `KitsRoot10`.
-const KITS_KEYS: [&str; 2] = [
-    r"SOFTWARE\Microsoft\Windows Kits\Installed Roots",
-    r"SOFTWARE\WOW6432Node\Microsoft\Windows Kits\Installed Roots",
-];
-
 /// Microsoft's public symbol server.
 const SYMBOL_SERVER: &str = "https://msdl.microsoft.com/download/symbols";
 
 /// How often a running analysis is checked for its end, the timeout and a stop.
 const POLL: Duration = Duration::from_millis(250);
 
-/// The console debugger, `cdb.exe`, of `WinDbg` or the Windows SDK's Debugging Tools.
+/// The console debugger, `cdb.exe`, of the `WinDbg` app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Debugger {
     path: PathBuf,
@@ -58,11 +52,11 @@ pub enum DebuggerError {
 }
 
 impl Debugger {
-    /// The newest x64 `cdb.exe` installed: `WinDbg`'s, which the Store and `winget` install,
-    /// else the Windows SDK's. Nothing is installed or downloaded.
+    /// The `cdb.exe` of the newest x64 `WinDbg` app, which the Store and `winget` install.
+    /// Nothing is installed or downloaded.
     #[must_use]
     pub fn find() -> Option<Self> {
-        windbg().or_else(sdk).map(|path| Self { path })
+        windbg().map(|path| Self { path })
     }
 
     /// Where it is.
@@ -196,41 +190,26 @@ fn windbg() -> Option<PathBuf> {
     packages.sort();
     packages.into_iter().rev().find_map(|(_, name)| {
         let folder = registry::string(&format!(r"{PACKAGES_KEY}\{name}"), "Path")?;
-        inside_program_files(&Path::new(&folder).join("amd64").join("cdb.exe"))
+        in_windbg_install(&Path::new(&folder).join("amd64").join("cdb.exe"))
     })
 }
 
-/// The `cdb.exe` of the Windows SDK's Debugging Tools.
-fn sdk() -> Option<PathBuf> {
-    KITS_KEYS.iter().find_map(|key| {
-        let root = registry::string(key, "KitsRoot10")?;
-        inside_program_files(&Path::new(&root).join(r"Debuggers\x64\cdb.exe"))
-    })
-}
-
-/// Where `cdb` really is, every link followed, when that is inside a `Program Files` folder and
-/// both the file and its folder, where it loads `dbgeng.dll` from, have an owner only an
-/// administrator can set. The service runs it as SYSTEM, and with Developer Mode on a user can
-/// register a package of their own under `WinDbg`'s name, at a folder or link they control.
-/// Some installers leave their `Program Files` folders writable by every user, so the owners are
-/// checked as well. The resolved path is what runs, so a link can't be repointed later.
-fn inside_program_files(cdb: &Path) -> Option<PathBuf> {
+/// Where `cdb` really is, every link followed, when that is inside a `WinDbg` package folder
+/// under `%ProgramFiles%\WindowsApps`. The service runs it as SYSTEM, and with Developer Mode on
+/// a user can register a package of their own under `WinDbg`'s name, at a folder or link they
+/// control. Only `TrustedInstaller` can change anything under `WindowsApps`, and the resolved
+/// path is what runs, so a link can't be repointed later. Users can't open `WindowsApps` itself,
+/// so it is compared as the known folder gives it, not resolved.
+fn in_windbg_install(cdb: &Path) -> Option<PathBuf> {
     let real = fs::canonicalize(cdb).ok().filter(|real| real.is_file())?;
-    let inside = data_dir::program_files_roots()
-        .iter()
-        .filter_map(|root| fs::canonicalize(root).ok())
-        .any(|root| real.starts_with(root));
-    let owned = real.parent().is_some_and(|folder| {
-        [real.as_path(), folder]
-            .iter()
-            .all(|path| data_dir::has_trusted_owner(path).unwrap_or(false))
-    });
-    (inside && owned).then(|| {
-        real.to_str()
-            .and_then(|text| text.strip_prefix(r"\\?\"))
-            .filter(|text| !text.starts_with(r"UNC\"))
-            .map_or_else(|| real.clone(), PathBuf::from)
-    })
+    let real = PathBuf::from(real.to_str()?.strip_prefix(r"\\?\")?);
+    let package = real
+        .strip_prefix(data_dir::windows_apps_dir()?)
+        .ok()?
+        .components()
+        .next()?;
+    let package = package.as_os_str().to_str()?;
+    (package.starts_with(WINDBG_PREFIX) && package.ends_with(WINDBG_SUFFIX)).then_some(real)
 }
 
 #[cfg(test)]
@@ -239,16 +218,16 @@ mod tests {
     use std::{env, fs, process};
 
     #[test]
-    fn a_debugger_outside_program_files_is_not_run() {
+    fn a_debugger_outside_the_windbg_app_is_not_run() {
         let folder = env::temp_dir().join(format!("blackbox-planted-cdb-{}", process::id()));
         fs::create_dir_all(&folder).expect("the folder is created");
         let cdb = folder.join("cdb.exe");
         fs::write(&cdb, b"not a debugger").expect("the file is written");
-        let found = super::inside_program_files(&cdb);
+        let found = super::in_windbg_install(&cdb);
         fs::remove_dir_all(&folder).expect("the folder is removed");
-        assert_eq!(found, None, "a cdb.exe outside Program Files is refused");
+        assert_eq!(found, None, "a cdb.exe outside WindowsApps is refused");
         assert_eq!(
-            super::inside_program_files(Path::new(r"C:\no such folder\cdb.exe")),
+            super::in_windbg_install(Path::new(r"C:\no such folder\cdb.exe")),
             None,
             "a missing cdb.exe is refused"
         );

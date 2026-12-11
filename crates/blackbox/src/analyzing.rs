@@ -24,8 +24,8 @@ pub(crate) fn analyze(data_dir: Option<PathBuf>, dump: &Path) -> Result<(), Box<
         return Err(format!("there is no dump file at {}", dump.display()).into());
     }
     let debugger = Debugger::find().ok_or(
-        "no debugger found: dump analysis runs cdb.exe from WinDbg or the Windows SDK's \
-         Debugging Tools; install WinDbg, such as with `winget install Microsoft.WinDbg`",
+        "no debugger found: dump analysis runs the WinDbg app's cdb.exe; install WinDbg, such as \
+         with `winget install Microsoft.WinDbg`",
     )?;
     let symbols = symbol_cache(data_dir)?;
     let mut out = io::stdout().lock();

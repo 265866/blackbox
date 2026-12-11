@@ -471,13 +471,12 @@ the wrong symbols, as when the symbol server can't be reached, isn't saved, so t
 it again: at the next start, every 30 minutes, and when a crash event arrives. A dump the
 debugger can't read is saved as failed and not run again. `cdb.exe` is the newest x64 WinDbg package Windows records under
 `HKLM\SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\PackageRepository\Packages`,
-whose `Path` holds `amd64\cdb.exe`, else the Windows SDK's `Debuggers\x64\cdb.exe` under
-`KitsRoot10`, and only when its real path, every link followed, is inside a `Program Files`
-folder and SYSTEM, `TrustedInstaller` or Administrators own both the file and its folder;
-blackbox then runs that resolved path. The service runs it as SYSTEM, and with Developer Mode on
-a user can register a package of their own under WinDbg's name at a folder or link they
-control, and some installers leave their `Program Files` folders writable by every user.
-blackbox installs nothing. A user-mode
+whose `Path` holds `amd64\cdb.exe`, and only when its real path, every link followed, is inside
+a `Microsoft.WinDbg_*_x64__8wekyb3d8bbwe` folder under `%ProgramFiles%\WindowsApps`; blackbox
+then runs that resolved path. The service runs it as SYSTEM, and with Developer Mode on a user
+can register a package of their own under WinDbg's name at a folder or link they control, while
+only `TrustedInstaller` can change `WindowsApps`. The Windows SDK's debugger isn't used, because
+a `Program Files` folder can be writable by every user. blackbox installs nothing. A user-mode
 dump took 8 seconds on this machine with a
 cold symbol cache, downloading 100 MB of symbols; kernel dumps haven't been timed, since reading
 them needs elevation. Downloading symbols tells Microsoft's symbol server the names
