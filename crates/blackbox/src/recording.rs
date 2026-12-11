@@ -1,0 +1,118 @@
+use std::error::Error;
+use std::path::PathBuf;
+use std::thread;
+use std::time::Duration;
+
+use blackbox_core::{DEFAULT_RING_BLOCKS, RecordSummary, Recorder, SystemClock};
+use blackbox_win::{OpenedSources, RingFile, ServiceExit, StopEvent};
+
+use crate::data_location::{DataLocation, DataUse};
+use crate::logging;
+
+/// `blackbox run`: records in the foreground until Ctrl+C, or for `duration`.
+pub(crate) fn run(
+    data_dir: Option<PathBuf>,
+    duration: Option<Duration>,
+) -> Result<(), Box<dyn Error>> {
+    logging::to_stderr();
+    let location = DataLocation::resolve(data_dir, DataUse::Record)?;
+    let stop = StopEvent::try_new()?;
+    blackbox_win::stop_on_console_events(&stop)?;
+    let timer_stop = stop.try_clone()?;
+    let start_timer = move || {
+        if let Some(duration) = duration {
+            thread::spawn(move || {
+                if !timer_stop.wait_timeout(duration)
+                    && let Err(error) = timer_stop.signal()
+                {
+                    tracing::error!(%error, "the duration couldn't stop the recorder");
+                }
+            });
+        }
+    };
+    tracing::info!(
+        version = blackbox_core::version_line(),
+        ring = %location.ring().display(),
+        "recording; press Ctrl+C to stop"
+    );
+    let summary = record(&location, &stop, start_timer)?;
+    log_summary(&summary);
+    Ok(())
+}
+
+/// The service's work: records into `%ProgramData%\blackbox` until the service is stopped,
+/// logging to `blackbox.log` there. A failure it can't put in that log, such as a data
+/// directory it can't secure, goes to the Windows Application log.
+pub(crate) fn serve(stop: &StopEvent) -> ServiceExit {
+    let location = match DataLocation::for_service() {
+        Ok(location) => location,
+        Err(error) => {
+            report(&format!(
+                "the service can't use its data directory: {error}"
+            ));
+            return ServiceExit::Failure;
+        }
+    };
+    if let Err(error) = logging::to_file(&location.log(), location.file_access()) {
+        report(&format!(
+            "the service can't open its log {}, so it records without one: {error}",
+            location.log().display()
+        ));
+    }
+    tracing::info!(
+        version = blackbox_core::version_line(),
+        ring = %location.ring().display(),
+        "service recording"
+    );
+    match record(&location, stop, || {}) {
+        Ok(summary) => {
+            log_summary(&summary);
+            ServiceExit::Success
+        }
+        Err(error) => {
+            tracing::error!(%error, "the service stopped recording");
+            report(&format!("the service stopped recording: {error}"));
+            ServiceExit::Failure
+        }
+    }
+}
+
+/// Writes `message` to the Windows Application log, which works before the service's own log
+/// is open.
+fn report(message: &str) {
+    if let Err(error) = blackbox_win::report_to_event_log(message) {
+        tracing::error!(%error, message, "the event log refused a message");
+    }
+}
+
+/// Opens the ring and every source, calls `started`, and records until `stop` is signaled.
+/// `run` and the service share it. Opening the sources can take seconds, so `run` starts its
+/// `--duration` timer in `started` rather than before.
+fn record(
+    location: &DataLocation,
+    stop: &StopEvent,
+    started: impl FnOnce(),
+) -> Result<RecordSummary, Box<dyn Error>> {
+    let ring = RingFile::open_for_recording(
+        &location.ring(),
+        DEFAULT_RING_BLOCKS,
+        location.file_access(),
+    )?;
+    let opened = OpenedSources::open();
+    let recorder = Recorder::new(opened.sources, opened.reports, SystemClock::start());
+    started();
+    Ok(recorder.run(ring, |ticker| stop.ticker(ticker.period()))?)
+}
+
+fn log_summary(summary: &RecordSummary) {
+    tracing::info!(
+        session = summary.session.session,
+        frames = summary.frames,
+        commits = summary.commits,
+        failed_commits = summary.failed_commits,
+        dropped_samples = summary.dropped_samples,
+        commit_max_ms = format!("{:.3}", summary.max_commit_latency.as_secs_f64() * 1000.0),
+        abandoned_sources = summary.abandoned_sources.join(", "),
+        "stopped cleanly"
+    );
+}

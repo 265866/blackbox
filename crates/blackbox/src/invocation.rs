@@ -1,0 +1,236 @@
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use blackbox_core::{AgeDisplay, TailColumns};
+use clap::builder::{PathBufValueParser, RangedU64ValueParser};
+use clap::error::ErrorKind;
+use clap::{Arg, ArgAction, ArgMatches, Command};
+
+/// What the command line asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Invocation {
+    /// Record in the foreground until Ctrl+C or the duration ends.
+    Run {
+        data_dir: Option<PathBuf>,
+        duration: Option<Duration>,
+    },
+    /// Run as the Windows service.
+    Service,
+    /// Register and start the service.
+    Install,
+    /// Stop and remove the service.
+    Uninstall,
+    /// Show the ring's state.
+    Status { data_dir: Option<PathBuf> },
+    /// Show recent samples.
+    Tail {
+        data_dir: Option<PathBuf>,
+        seconds: u64,
+        columns: TailColumns,
+        ages: AgeDisplay,
+    },
+}
+
+impl Invocation {
+    /// The invocation `arguments` ask for, the program name first.
+    ///
+    /// # Errors
+    ///
+    /// Returns clap's error for a usage mistake, `--help` or `--version`, which the caller
+    /// prints and exits with.
+    pub(crate) fn parse(arguments: Vec<OsString>) -> Result<Self, clap::Error> {
+        let matches = command().try_get_matches_from(arguments)?;
+        let data_dir = matches.get_one::<PathBuf>("data-dir").cloned();
+        Ok(match matches.subcommand() {
+            Some(("run", run)) => Self::Run {
+                data_dir,
+                duration: run
+                    .get_one::<u64>("duration")
+                    .map(|&seconds| Duration::from_secs(seconds)),
+            },
+            Some(("service", _)) => Self::Service,
+            Some(("install", _)) => Self::Install,
+            Some(("uninstall", _)) => Self::Uninstall,
+            Some(("status", _)) => Self::Status { data_dir },
+            Some(("tail", tail)) => Self::Tail {
+                data_dir,
+                seconds: tail.get_one::<u64>("seconds").copied().unwrap_or(5),
+                columns: tail_columns(tail),
+                ages: if tail.get_flag("ages") {
+                    AgeDisplay::Show
+                } else {
+                    AgeDisplay::Hide
+                },
+            },
+            _ => {
+                return Err(command().error(ErrorKind::MissingSubcommand, "a command is required"));
+            }
+        })
+    }
+}
+
+fn tail_columns(tail: &ArgMatches) -> TailColumns {
+    if tail.get_flag("all") {
+        return TailColumns::All;
+    }
+    match tail.get_many::<String>("channel") {
+        Some(patterns) => TailColumns::Matching(patterns.cloned().collect()),
+        None => TailColumns::Summary,
+    }
+}
+
+/// The command-line parser.
+fn command() -> Command {
+    let data_dir = Arg::new("data-dir")
+        .long("data-dir")
+        .global(true)
+        .env("BLACKBOX_DATA_DIR")
+        .value_name("PATH")
+        .value_parser(PathBufValueParser::new())
+        .help(
+            r"The directory that holds the ring [default: %ProgramData%\blackbox, which only an elevated prompt can record into]",
+        );
+    let run = Command::new("run")
+        .about("Record in the foreground until Ctrl+C")
+        .arg(
+            Arg::new("duration")
+                .long("duration")
+                .value_name("SECONDS")
+                .value_parser(RangedU64ValueParser::<u64>::new().range(1..))
+                .help("Stop cleanly after this many seconds"),
+        );
+    let tail = Command::new("tail")
+        .about("Print the newest samples in the ring as a table")
+        .arg(
+            Arg::new("seconds")
+                .long("seconds")
+                .value_name("N")
+                .value_parser(RangedU64ValueParser::<u64>::new().range(1..=3600))
+                .default_value("5")
+                .help("How far back from the newest sample to print"),
+        )
+        .arg(
+            Arg::new("channel")
+                .long("channel")
+                .value_name("TEXT")
+                .action(ArgAction::Append)
+                .conflicts_with("all")
+                .help("Show the channels whose name contains TEXT; repeat for more"),
+        )
+        .arg(
+            Arg::new("all")
+                .long("all")
+                .action(ArgAction::SetTrue)
+                .help("Show every channel"),
+        )
+        .arg(
+            Arg::new("ages")
+                .long("ages")
+                .action(ArgAction::SetTrue)
+                .help("Show how long ago each value last changed"),
+        );
+    Command::new("blackbox")
+        .version(env!("CARGO_PKG_VERSION"))
+        .about(
+            "Records hardware sensors every 100 ms into a ring on disk, so the seconds before a \
+             crash, freeze or power loss can be read afterwards",
+        )
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .arg(data_dir)
+        .subcommand(run)
+        .subcommand(
+            Command::new("service")
+                .about("Run as the Windows service; the service control manager starts this"),
+        )
+        .subcommand(
+            Command::new("install")
+                .about("Register the recorder as a service that starts with Windows (elevated)"),
+        )
+        .subcommand(Command::new("uninstall").about("Stop and remove the service (elevated)"))
+        .subcommand(
+            Command::new("status")
+                .about("Show where the ring is, how fresh it is and what each source found"),
+        )
+        .subcommand(tail)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use blackbox_core::{AgeDisplay, TailColumns};
+
+    use super::Invocation;
+
+    fn parse(arguments: &[&str]) -> Result<Invocation, clap::Error> {
+        let arguments: Vec<OsString> = ["blackbox"]
+            .iter()
+            .chain(arguments)
+            .map(OsString::from)
+            .collect();
+        Invocation::parse(arguments)
+    }
+
+    #[test]
+    fn the_data_directory_goes_before_or_after_the_command() {
+        let expected = Invocation::Run {
+            data_dir: Some(PathBuf::from(r"C:\data")),
+            duration: Some(Duration::from_secs(60)),
+        };
+        assert_eq!(
+            parse(&["--data-dir", r"C:\data", "run", "--duration", "60"]).expect("valid"),
+            expected,
+            "before"
+        );
+        assert_eq!(
+            parse(&["run", "--duration", "60", "--data-dir", r"C:\data"]).expect("valid"),
+            expected,
+            "after"
+        );
+    }
+
+    #[test]
+    fn tail_defaults_to_five_seconds_of_summary_channels() {
+        assert_eq!(
+            parse(&["tail"]).expect("valid"),
+            Invocation::Tail {
+                data_dir: None,
+                seconds: 5,
+                columns: TailColumns::Summary,
+                ages: AgeDisplay::Hide,
+            },
+            "defaults"
+        );
+        assert_eq!(
+            parse(&["tail", "--channel", "gpu", "--channel", "nvme", "--ages"]).expect("valid"),
+            Invocation::Tail {
+                data_dir: None,
+                seconds: 5,
+                columns: TailColumns::Matching(vec!["gpu".to_owned(), "nvme".to_owned()]),
+                ages: AgeDisplay::Show,
+            },
+            "two patterns and ages"
+        );
+    }
+
+    #[test]
+    fn contradictions_and_zero_durations_are_refused() {
+        assert!(
+            parse(&["tail", "--all", "--channel", "gpu"]).is_err(),
+            "--all and --channel"
+        );
+        assert!(
+            parse(&["run", "--duration", "0"]).is_err(),
+            "a zero duration"
+        );
+        assert!(
+            parse(&["tail", "--seconds", "4000"]).is_err(),
+            "more than an hour"
+        );
+        assert!(parse(&[]).is_err(), "no command");
+    }
+}

@@ -1,0 +1,55 @@
+//! The Win32 and FFI calls behind `blackbox`, the one crate allowed unsafe code.
+//!
+//! It implements the traits `blackbox_core` defines: the sensor sources ([`PdhSource`],
+//! [`NvmlSource`], [`D3dkmtSource`], [`NvmeSource`]), the ring file ([`RingFile`]) and the
+//! timers ([`StopEvent::ticker`]), plus the service dispatcher and installer. Each unsafe item
+//! says why safe code can't do it, and each unsafe block why it holds.
+
+mod console_stop;
+mod d3dkmt_source;
+mod data_dir;
+mod data_dir_error;
+mod delete_at_reboot;
+mod descriptor;
+mod elevation;
+mod event_log;
+mod file_access;
+mod found;
+mod local_zone;
+mod log_file;
+mod nvme_source;
+mod nvml_source;
+mod opaque_handle;
+mod opened_file;
+mod opened_source;
+mod opened_sources;
+mod pdh_source;
+mod ring_file;
+mod service;
+mod service_exit;
+mod stop_event;
+mod wide;
+mod win_error;
+
+pub use console_stop::stop_on_console_events;
+pub use d3dkmt_source::D3dkmtSource;
+pub use data_dir::{prepare_protected_dir, program_data_dir, program_files_dir};
+pub use data_dir_error::DataDirError;
+pub use delete_at_reboot::delete_at_reboot;
+pub use elevation::Elevation;
+pub use event_log::{register_event_source, report_to_event_log, unregister_event_source};
+pub use file_access::FileAccess;
+pub use found::Found;
+pub use local_zone::LocalZone;
+pub use log_file::open_log_file;
+pub use nvme_source::NvmeSource;
+pub use nvml_source::{NvmlLane, NvmlSource};
+pub use opened_file::OpenedFile;
+pub use opened_source::OpenedSource;
+pub use opened_sources::OpenedSources;
+pub use pdh_source::PdhSource;
+pub use ring_file::{RingFile, RingFileError};
+pub use service::{SERVICE_NAME, install_service, run_service, uninstall_service};
+pub use service_exit::ServiceExit;
+pub use stop_event::{PeriodicTimer, StopEvent};
+pub use win_error::WinError;

@@ -1,33 +1,61 @@
 //! `blackbox`: Records hardware sensors and Windows crash evidence in the background, so you can see what happened before a crash, freeze or sudden shutdown.
 
+mod data_location;
+mod invocation;
+mod logging;
+mod reading;
+mod recording;
+mod service_setup;
+
 use std::ffi::OsString;
 use std::process::ExitCode;
 use std::{env, io};
 
-fn main() -> io::Result<ExitCode> {
+use invocation::Invocation;
+
+fn main() -> ExitCode {
     use std::io::Write as _;
 
-    let arguments: Vec<OsString> = env::args_os().skip(1).collect();
-    match arguments.as_slice() {
-        [] => run(),
-        [flag] if flag == "--version" => {
-            let line = blackbox_core::version_line();
-            writeln!(io::stdout().lock(), "{line}")?;
-            Ok(ExitCode::SUCCESS)
+    let arguments: Vec<OsString> = env::args_os().collect();
+    let invocation = match Invocation::parse(arguments) {
+        Ok(invocation) => invocation,
+        Err(error) => {
+            let printed = error.print();
+            let code = u8::try_from(error.exit_code()).unwrap_or(2);
+            return if printed.is_ok() {
+                ExitCode::from(code)
+            } else {
+                ExitCode::FAILURE
+            };
         }
-        _ => {
-            let name = env!("CARGO_BIN_NAME");
-            writeln!(io::stderr().lock(), "usage: {name} [--version]")?;
-            Ok(ExitCode::from(2))
+    };
+    let result = match invocation {
+        Invocation::Run { data_dir, duration } => recording::run(data_dir, duration),
+        Invocation::Service => blackbox_win::run_service(recording::serve).map_err(|error| {
+            format!(
+                "`blackbox service` is the entry point the service control manager starts; \
+                 use `blackbox install` to set the service up, or `blackbox run` to record \
+                 in the foreground ({error})"
+            )
+            .into()
+        }),
+        Invocation::Install => service_setup::install(),
+        Invocation::Uninstall => service_setup::uninstall(),
+        Invocation::Status { data_dir } => reading::status(data_dir),
+        Invocation::Tail {
+            data_dir,
+            seconds,
+            columns,
+            ages,
+        } => reading::tail(data_dir, seconds, columns, ages),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            if writeln!(io::stderr().lock(), "error: {error}").is_err() {
+                return ExitCode::FAILURE;
+            }
+            ExitCode::FAILURE
         }
     }
-}
-
-/// Runs `blackbox`, which so far only prints its version line.
-fn run() -> io::Result<ExitCode> {
-    use std::io::Write as _;
-
-    let line = blackbox_core::version_line();
-    writeln!(io::stdout().lock(), "{line}")?;
-    Ok(ExitCode::SUCCESS)
 }

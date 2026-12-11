@@ -6,55 +6,94 @@
 Records hardware sensors and Windows crash evidence in the background, so you can see what happened
 before a crash, freeze or sudden shutdown.
 
-> **To write:** the opening, in a paragraph or two that start from the sentence above. A stranger
-> reads it to decide whether this is for them, so say, with every claim checked against the code
-> and every value, such as an interval, a port or a path, copied from it rather than from memory:
->
-> - if it's mainly one owner's configuration that a program acts on, say so, since its honest Quick
->   start is then how a change is made here;
-> - who it's for, and what it does for them, in their words rather than the code's;
-> - how it differs from what they'd use instead, named, or by kind when you can't vouch for the
->   comparison;
-> - its limits: what it doesn't do, and what it never sends, stores or shows;
-> - if it spends money, such as on paid API calls, say what on, and whether the Quick start can
->   spend it by accident;
-> - what it contacts, and what it does, with no key, credentials or login.
+blackbox is for people whose Windows PC crashes, freezes, reboots or loses power without a clear
+cause. It runs as a service that reads CPU power and clocks, GPU temperature, power and clocks,
+disk latency and NVMe health every 100 ms, and writes them to a 32 MiB ring on disk that
+survives a crash or a power cut. After the next boot, `blackbox status` says whether the
+recorder stopped cleanly, and `blackbox tail` shows the seconds before it stopped.
 
-> **To write:** the features, as a list: a bullet for each thing a person can do with it, most
-> important first. One suggestion, not a rule: a bold lead, a sentence, and a link to the page or
-> section that says more. Write the list this project needs.
->
-> Its service: a bullet for what it serves or produces in the background.
+Sensor monitors show the present, and a log written the usual way waits in the Windows file
+cache for a second or more, which a crash or power loss empties. blackbox writes each quarter
+second straight to the drive, and every block carries a checksum, so after a power loss it keeps
+everything up to the last whole write. It reads only sources that need no driver: no per-core temperatures, board
+voltages or fan headers yet, and nothing from the event log or crash dumps yet. It runs only on
+Windows on x86-64, stores data only on this machine, and sends nothing anywhere.
 
-> **To write:** the sample: the one command that best shows the main promise, and its real
-> output, in a fenced code block. Run it on invented input, and trim long output, but don't edit
-> what's left.
+- **Records in the background.** The `blackbox` service starts with Windows and records into
+  `%ProgramData%\blackbox`, using about half a percent of one CPU core. See
+  [Use blackbox](docs/usage.md#record-in-the-background).
+- **Survives crashes and power loss.** Samples are committed with write-through every 250 ms,
+  and the ring keeps about the last 34 minutes. See [Design](docs/design.md#the-ring).
+- **Tells a clean stop from a crash.** `blackbox status` reports whether the recorder wrote its
+  clean-shutdown marker, and when its last sample was taken.
+- **Shows what led up to it.** `blackbox tail` prints any channel as a table, and each value can
+  show how long ago it last changed. See [Use blackbox](docs/usage.md#read-the-ring-after-a-crash).
+- **Needs no driver.** Windows performance counters, NVIDIA's NVML, the display kernel and the
+  NVMe health log all work without one, and without elevation.
+
+`blackbox tail --seconds 1` after a minute of recording on an i9-9900K with an RTX 3060 Ti:
+
+```text
+time          sampler.interval  cpu.package.power  cpu.frequency  cpu.utility  gpu0.temperature  gpu0.power  gpu0.clock.graphics  nvme0.temperature
+UTC-08:00                   ms                  W            MHz            %                 C           W                  MHz                  C
+15:53:01.990            100.19               39.4           4769         10.2              42.0        18.8                  210               40.0
+15:53:02.090            100.20               37.8           4797         10.1              42.0        18.8                  210               40.0
+15:53:02.190            100.10               50.1           4777         18.9              42.0        18.8                  210               40.0
+15:53:02.290            100.40               50.5           4730         16.2              42.0        18.8                  210               40.0
+15:53:02.391            100.40               41.8           4699          9.9              42.0        18.8                  210               40.0
+15:53:02.491            100.19               35.2           4770         10.1              42.0        18.8                  210               40.0
+15:53:02.591            100.07               41.3           4794         10.3              42.0        18.7                  210               40.0
+15:53:02.692            100.48               44.1           4726         12.7              42.0        18.7                  210               40.0
+15:53:02.792            100.05               87.4           4697         40.1              42.0        18.7                  210               40.0
+15:53:02.892            100.25              123.9           4681         84.0              42.0        18.7                  210               40.0
+```
 
 ## Quick start
 
-> **To write:** the shortest path from nothing to something the reader can see work, as numbered
-> steps with commands to copy, starting with what the reader needs, every tool the commands call
-> included, such as curl or jq. Say how to remove it, after the last step or in its own section.
-> Depth, such as every option or platform, goes on a page under `docs/`, with an entry under
-> Documentation. When what the reader needs, or where its files live and how to remove it, runs past
-> a few lines, give it a section of its own between Quick start and Documentation, such as
-> `## Requirements`, and add it to `readme_sections` in `Cargo.toml`.
-> For this command-line tool, cover:
->
-> - the install forms, and the shell the commands are for;
-> - what it needs first, such as a token or a config file, and where that lives;
-> - whether it's signed, and the warning a user sees if not;
-> - output for scripts, such as exit codes or JSON, if a page doesn't cover it;
-> - its service: how to start it in the background, and how to check that it runs;
-> - how a new user gets a database or other state the program won't create itself;
-> - the last step: the first command, and what it prints.
->
-> [Install](docs/install.md) lists each release's files and how to build from source, and
-> [Verify a release](docs/verifying-releases.md) checks a download. Link them; don't repeat them.
+You need Windows 10 or 11 on x86-64, and PowerShell. Releases aren't signed yet, so Windows
+SmartScreen may warn when you first run `blackbox.exe`; [Install](docs/install.md) shows how to
+check a download.
+
+1. Install `blackbox.exe` as [Install](docs/install.md) shows, in a directory on your `PATH`
+   that it can stay in.
+2. Open Terminal with **Run as administrator** and start the service:
+
+   ```powershell
+   blackbox install
+   ```
+
+   It creates `%ProgramData%\blackbox`, which holds the ring and the service's log, and starts
+   recording. There is nothing to configure.
+
+3. From any prompt, check that it records:
+
+   ```powershell
+   blackbox status
+   ```
+
+   `Recorder:` says `recording`, and `Newest sample:` is less than a second old. Each command
+   exits 0 on success and 1 on an error.
+
+4. Print the last 5 seconds:
+
+   ```powershell
+   blackbox tail
+   ```
+
+To try it without installing the service or elevating, record in the foreground into a
+directory of your own and stop with Ctrl+C:
+
+```powershell
+blackbox --data-dir "$env:LOCALAPPDATA\blackbox" run
+```
+
+To remove it, run `blackbox uninstall` from an elevated prompt, then delete
+`%ProgramData%\blackbox`.
 
 ## Documentation
 
 - [Install](docs/install.md): each release's files, and installing one or building from source.
+- [Use blackbox](docs/usage.md): record, check the recorder, and read the samples before a crash.
 - [Verify a release](docs/verifying-releases.md): check that a download came from this repository.
 - [Design](docs/design.md): the goals, the architecture, and the decisions behind them.
 - [Stability](docs/stability.md): what a release can change, and what to read before you upgrade.
