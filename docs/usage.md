@@ -162,8 +162,8 @@ whole log, so the history from before you installed it is there too.
 | `power button bug check` | Bug check `0x1C8`: Windows turned a held power button into a bug check. |
 | `thermal shutdown` | Windows shut down for a critical thermal event the firmware reported (Kernel-Power 86). |
 | `power button hold` | The power button was held until the machine turned off, and Windows saw it. |
-| `silent then reset` | Windows went silent more than 2 minutes, and less than an hour, before the next boot, with no bug check or button press. The machine hung and was reset, or lost power and was switched back on; Windows can't tell these apart. When Kernel-Power 41 says it was going to sleep or waking, the gap includes time asleep. |
-| `hard reset or power loss` | Windows stopped with no bug check or button press, within 2 minutes of the next boot, or more than an hour before it. A power cut, a reset button and a power supply or thermal trip look the same to Windows. |
+| `silent then reset` | The recorder's samples stopped more than 2 minutes, and less than an hour, before the next boot, with no bug check or button press. The machine hung and was reset, or lost power and was switched back on; Windows can't tell these apart. When Kernel-Power 41 says it was going to sleep or waking, the gap includes time asleep. |
+| `hard reset or power loss` | Windows stopped with no bug check or button press, within 2 minutes of the next boot, or more than an hour before it. A power cut, a reset button and a power supply or thermal trip look the same to Windows. Without the recorder's samples, only Windows' last-alive stamp says when it stopped, and that stamp can be minutes late, so a longer gap is this class too, with the reasons saying a freeze can't be told from a sudden stop. |
 | `recorder stopped` | The recorder stopped without its clean-shutdown marker while Windows kept running: its process was killed or crashed. |
 | `hardware error` | A WHEA hardware error, such as a corrected machine check. |
 | `kernel live dump` | A kernel component failed and Windows recovered with a live kernel report, such as a GPU engine reset (`0x141`). |

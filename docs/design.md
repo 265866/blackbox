@@ -382,9 +382,13 @@ tree over the ways Windows ends a session decides the class, in this order:
    time asleep.
 
 The last sign of life is the recorder's newest durable sample, when the recorder ran in that
-session and stopped without its marker; otherwise `EventLog` 6008's last-alive time, which
-Windows stamps once a minute, so the thresholds get a minute more. The gap is recorded either
-way. When the recorder's previous session stopped without its marker after the running Windows
+session and stopped without its marker; otherwise `EventLog` 6008's last-alive time. Windows
+writes that stamp at most once a minute, and it reaches the disk with the registry, minutes
+late: in a Hyper-V guest a 14-minute session ended with the stamp still at the session's start,
+though the recorder's samples ran until 4 seconds before the boot. A stamp can only be earlier than the real stop, so a gap within 3 minutes of it still
+proves a sudden stop, but a longer one is no evidence of a silence: such a session is a `hard
+reset or power loss`, and its reasons say a freeze can't be told from a sudden stop. Only the
+recorder's samples make a `silent then reset`. The gap is recorded either way. When the recorder's previous session stopped without its marker after the running Windows
 session started, Windows didn't restart, and the incident is `recorder stopped` instead: its
 process was killed or crashed.
 
