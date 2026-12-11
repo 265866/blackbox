@@ -1,7 +1,8 @@
 //! `blackbox doctor`: whether this machine will leave evidence when it crashes or freezes. It
 //! decides each check from values read elsewhere: the crash dump settings, each keyboard
 //! driver's crash key, the page files, memory and disk space, the service, the recorder, the
-//! debugger and the `PawnIO` driver, and plans the registry changes `doctor --fix` makes and `doctor --undo` reverts.
+//! debugger and the `PawnIO` driver, and plans the registry changes `doctor --fix` makes and
+//! `doctor --undo` reverts.
 
 mod crash_key;
 mod doctor_check;

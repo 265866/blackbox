@@ -42,6 +42,7 @@ impl Settings {
     pub fn parse(text: &str) -> Result<Self, SettingsError> {
         let mut settings = Self::default();
         let mut seen = false;
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         for (index, line) in text.lines().enumerate() {
             let fail = |problem: String| SettingsError {
                 line: index + 1,
@@ -98,6 +99,13 @@ mod tests {
                 .pawnio,
             PawnioSetting::On,
             "spaces and a CRLF line ending"
+        );
+        assert_eq!(
+            Settings::parse("\u{feff}pawnio = off\r\n")
+                .expect("valid")
+                .pawnio,
+            PawnioSetting::Off,
+            "a UTF-8 byte order mark, as Notepad and Windows PowerShell's UTF8 encoding write"
         );
     }
 

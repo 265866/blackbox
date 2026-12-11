@@ -678,11 +678,10 @@ fn pawnio(state: &PawnioState) -> DoctorCheck {
             Verdict::Fail,
             format!("installed, but it failed: {reason}"),
             &format!("The recorder records none of the {adds} the driver should give."),
-            Some(
-                "read blackbox.log; reinstall PawnIO with `winget install namazso.PawnIO`, or \
-                 turn it off with `pawnio = off` in blackbox.conf"
-                    .to_owned(),
-            ),
+            Some(format!(
+                "reinstall PawnIO with `winget install namazso.PawnIO`, or turn it off with \
+                 `pawnio = off` in {SETTINGS_FILE}"
+            )),
         ),
     }
 }

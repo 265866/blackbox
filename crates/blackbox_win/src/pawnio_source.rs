@@ -16,7 +16,7 @@ use blackbox_core::{
     Channel, PawnioSetting, ReadCost, SETTINGS_FILE, Source, SourceCadence, SourceError,
     SourceReport, SourceState,
 };
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows_sys::Win32::System::Threading::{ABOVE_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW};
 
 use crate::kill_on_close_job::KillOnCloseJob;
 use crate::opened_source::OpenedSource;
@@ -340,7 +340,7 @@ impl Link {
     /// One read of `lane` from the worker, starting one if none runs.
     fn read(&mut self, lane: Lane) -> Result<Vec<Option<f64>>, SourceError> {
         self.left_behind
-            .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
+            .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
         if !self.left_behind.is_empty() {
             return Err(SourceError::new(
                 "an earlier PawnIO worker is still stuck in the driver, so no new one starts"
@@ -412,7 +412,8 @@ struct Worker {
 }
 
 impl Worker {
-    /// Starts `exe pawnio-worker` in `job` and reads its handshake.
+    /// Starts `exe pawnio-worker` in `job` and reads its handshake. It runs above normal
+    /// priority: under all-core load, each move to another core otherwise waits out a time slice.
     fn start(exe: &Path, job: Option<&KillOnCloseJob>) -> Result<Started, StartFailure> {
         use std::io::BufRead as _;
         use std::os::windows::process::CommandExt as _;
@@ -422,7 +423,7 @@ impl Worker {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
+            .creation_flags(CREATE_NO_WINDOW | ABOVE_NORMAL_PRIORITY_CLASS)
             .spawn()
             .map_err(|error| StartFailure {
                 reason: format!("the PawnIO worker didn't start: {error}"),

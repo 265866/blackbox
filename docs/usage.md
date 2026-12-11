@@ -104,7 +104,7 @@ then restart. `--fix` keeps them in `doctor-undo.txt` in the data directory.
 | blackbox service | It is installed and running. |
 | Recorder | A recorder writes the ring, and its newest sample is at most 5 seconds old. |
 | Debugger for dump analysis | The WinDbg app, which provides `cdb.exe`, is installed from the Store or with `winget install Microsoft.WinDbg`. |
-| PawnIO CPU sensors | From an elevated prompt, the PawnIO driver is installed and a worker loads its module and lists the CPU channels it reads. Without elevation, the driver being installed is enough, since an elevated recorder, such as the service, can use it. `pawnio = off` in `blackbox.conf` is `OK` too. PawnIO is optional, so a missing driver warns, with the install command; an invalid `blackbox.conf` warns; a driver that fails is `FAIL`. See [CPU registers through PawnIO](#cpu-registers-through-pawnio). |
+| PawnIO CPU sensors | From an elevated prompt, the PawnIO driver is installed and a worker loads its module and lists the CPU channels it reads. Without elevation, the driver being installed is enough, since an elevated recorder, such as the service, can use it. `pawnio = off` in `blackbox.conf` is `OK` too. PawnIO is optional, so a missing driver warns, with the install command; an invalid `blackbox.conf` warns, and so does a processor it has nothing to read on, such as an AMD processor older than Zen; a driver that fails is `FAIL`. See [CPU registers through PawnIO](#cpu-registers-through-pawnio). |
 | Free space for MEMORY.DMP | The dump's volume has room for the dump at the next boot. |
 
 A crash key works from the restart after it was set. A PS/2 keyboard works in more freezes than
@@ -455,12 +455,12 @@ read hangs, the recorder stops that process and starts another after a delay, an
 sources go on recording meanwhile. The AMD temperature reads take the `Global\Access_PCI` mutex
 that LibreHardwareMonitor uses, so the two programs don't collide.
 
-To turn the PawnIO readings off without uninstalling the driver, create
-`%ProgramData%\blackbox\blackbox.conf` from an elevated prompt with this line, then restart the
-recorder:
+To turn the PawnIO readings off without uninstalling the driver, write the line
+`pawnio = off` to `%ProgramData%\blackbox\blackbox.conf` from an elevated PowerShell prompt, then
+restart the recorder:
 
-```text
-pawnio = off
+```powershell
+Set-Content "$env:ProgramData\blackbox\blackbox.conf" 'pawnio = off'
 ```
 
 `pawnio = on` is the default. Any other content in that file is an error: the PawnIO readings

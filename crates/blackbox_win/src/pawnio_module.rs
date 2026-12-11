@@ -105,7 +105,7 @@ impl PawnioModule {
     /// Returns the error of `IOCTL_PIO_VERSION`.
     pub(crate) fn version(&self) -> Result<PawnioVersion, WinError> {
         let mut output = [0_u8; 4];
-        self.control(
+        let returned = self.control(
             PawnioIoctl::Version,
             ptr::null(),
             0,
@@ -113,6 +113,9 @@ impl PawnioModule {
             4,
             "IOCTL_PIO_VERSION",
         )?;
+        if returned != 4 {
+            return Err(WinError::from_code("IOCTL_PIO_VERSION", 0));
+        }
         Ok(PawnioVersion(u32::from_le_bytes(output)))
     }
 

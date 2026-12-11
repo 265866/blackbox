@@ -37,11 +37,14 @@ fn prepare() -> WorkerStart<PawnioRegisters> {
     };
     let (blob, module_name) = match facts.vendor {
         CpuVendor::Intel => (pawnio_module::INTEL_MSR, "IntelMSR"),
-        CpuVendor::Amd => (pawnio_module::AMD_FAMILY_17, "AMDFamily17"),
-        CpuVendor::Other(_) => {
+        CpuVendor::Amd if (0x17..=0x1a).contains(&facts.signature.family()) => {
+            (pawnio_module::AMD_FAMILY_17, "AMDFamily17")
+        }
+        CpuVendor::Amd | CpuVendor::Other(_) => {
             return WorkerStart::Absent {
                 reason: format!(
-                    "PawnIO CPU readings cover Intel processors and AMD Zen processors; this is {}",
+                    "PawnIO CPU readings cover Intel processors and AMD Zen processors (family \
+                     17h, 19h and 1Ah); this is {}",
                     facts.brand
                 ),
             };
