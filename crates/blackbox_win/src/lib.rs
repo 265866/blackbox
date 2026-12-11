@@ -1,14 +1,15 @@
 //! The Win32 and FFI calls behind `blackbox`, the one crate allowed unsafe code.
 //!
 //! It implements the traits `blackbox_core` defines: the sensor sources ([`PdhSource`],
-//! [`NvmlSource`], [`AdlSource`], [`IgclSource`], [`D3dkmtSource`], [`NvmeSource`]), the ring
-//! file ([`RingFile`]) and the timers ([`StopEvent::ticker`]), plus the service dispatcher and
-//! installer. Each unsafe item says why safe code can't do it, and each unsafe block why it
-//! holds.
+//! [`NvmlSource`], [`AdlSource`], [`IgclSource`], [`D3dkmtSource`], [`NvmeSource`], and
+//! [`PawnioSource`] through its worker process), the ring file ([`RingFile`]) and the timers
+//! ([`StopEvent::ticker`]), plus the service dispatcher and installer. Each unsafe item says why
+//! safe code can't do it, and each unsafe block why it holds.
 
 mod adl_source;
 mod background_mode;
 mod console_stop;
+mod cpu_facts;
 mod crash_settings;
 mod d3dkmt_source;
 mod data_dir;
@@ -24,6 +25,7 @@ mod event_subscription;
 mod file_access;
 mod found;
 mod igcl_source;
+mod kill_on_close_job;
 mod library;
 mod local_zone;
 mod log_file;
@@ -36,6 +38,11 @@ mod opaque_handle;
 mod opened_file;
 mod opened_source;
 mod opened_sources;
+mod pawnio_module;
+mod pawnio_registers;
+mod pawnio_source;
+mod pawnio_worker;
+mod pci_bus_mutex;
 mod pdh_source;
 mod registry;
 mod ring_file;
@@ -80,6 +87,8 @@ pub use nvml_source::{NvmlLane, NvmlSource};
 pub use opened_file::OpenedFile;
 pub use opened_source::OpenedSource;
 pub use opened_sources::OpenedSources;
+pub use pawnio_source::{PawnioSource, pawnio_doctor_state};
+pub use pawnio_worker::run_pawnio_worker;
 pub use pdh_source::PdhSource;
 pub use ring_file::{RingFile, RingFileError};
 pub use service::{SERVICE_NAME, install_service, run_service, service_state, uninstall_service};

@@ -53,6 +53,8 @@ fn main() -> ExitCode {
             )
             .into()
         }),
+        Invocation::PawnioWorker => blackbox_win::run_pawnio_worker()
+            .map_err(|error| format!("the PawnIO worker stopped: {error}").into()),
         Invocation::Install => service_setup::install(),
         Invocation::Uninstall => service_setup::uninstall(),
         Invocation::Status { data_dir } => reading::status(data_dir),

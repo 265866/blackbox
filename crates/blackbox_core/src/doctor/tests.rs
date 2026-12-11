@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use crate::doctor::{
     DoctorCheck, DoctorInputs, DoctorReport, DumpSettings, KeyboardCrashSettings, KeyboardDriver,
-    MachineFacts, PagingFile, PagingFileSizing, RecorderState, ServiceState, Verdict,
+    MachineFacts, PagingFile, PagingFileSizing, PawnioState, RecorderState, ServiceState, Verdict,
 };
 use crate::status_report::WriterPresence;
 
@@ -55,6 +55,10 @@ fn this_machine() -> DoctorInputs {
                 writer: WriterPresence::Writing,
             },
             debugger: Some(PathBuf::from(r"C:\Debuggers\cdb.exe")),
+            pawnio: PawnioState::Ready {
+                channels: 34,
+                detail: "PawnIO 2.2.0, IntelMSR from PawnIO.Modules 0.2.12".to_owned(),
+            },
         },
     }
 }
@@ -347,4 +351,75 @@ fn every_warning_and_failure_says_how_to_fix_it_when_a_fix_exists() {
             "{check:?}"
         );
     }
+}
+
+#[test]
+fn pawnio_is_optional_and_each_state_says_what_it_means() {
+    let name = "PawnIO CPU sensors";
+    let cases = [
+        (
+            PawnioState::Ready {
+                channels: 3,
+                detail: "PawnIO 2.2.0".to_owned(),
+            },
+            Verdict::Ok,
+            "the worker reads 3 channels",
+        ),
+        (
+            PawnioState::TurnedOff,
+            Verdict::Ok,
+            "turned off by `pawnio = off`",
+        ),
+        (PawnioState::NeedsElevation, Verdict::Ok, "isn't elevated"),
+        (PawnioState::NotInstalled, Verdict::Warn, "isn't installed"),
+        (
+            PawnioState::BadSettings {
+                reason: "blackbox.conf line 1: unknown setting".to_owned(),
+            },
+            Verdict::Warn,
+            "left off: blackbox.conf line 1",
+        ),
+        (
+            PawnioState::NothingToRead {
+                reason: "family 15h".to_owned(),
+            },
+            Verdict::Warn,
+            "nothing to read here: family 15h",
+        ),
+        (
+            PawnioState::Failed {
+                reason: "the module didn't load".to_owned(),
+            },
+            Verdict::Fail,
+            "it failed: the module didn't load",
+        ),
+    ];
+    for (state, expected, found) in cases {
+        let mut inputs = this_machine();
+        inputs.machine.pawnio = state.clone();
+        let report = DoctorReport::of(&inputs);
+        let check = find(&report, name);
+        assert_eq!(check.verdict, expected, "{state:?}");
+        assert!(check.found.contains(found), "{state:?}: {}", check.found);
+    }
+}
+
+#[test]
+fn a_missing_pawnio_names_the_install_command_and_what_it_adds() {
+    let mut inputs = this_machine();
+    inputs.machine.pawnio = PawnioState::NotInstalled;
+    let report = DoctorReport::of(&inputs);
+    let check = find(&report, "PawnIO CPU sensors");
+    assert!(
+        check.fix.as_deref().is_some_and(
+            |fix| fix.starts_with("optional:") && fix.contains("winget install namazso.PawnIO")
+        ),
+        "{check:?}"
+    );
+    assert!(
+        check.meaning.starts_with("Optional.") && check.meaning.contains("CPU temperatures"),
+        "{}",
+        check.meaning
+    );
+    assert_eq!(check.change, None, "doctor --fix installs no driver");
 }

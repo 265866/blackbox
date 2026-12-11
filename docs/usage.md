@@ -104,6 +104,7 @@ then restart. `--fix` keeps them in `doctor-undo.txt` in the data directory.
 | blackbox service | It is installed and running. |
 | Recorder | A recorder writes the ring, and its newest sample is at most 5 seconds old. |
 | Debugger for dump analysis | The WinDbg app, which provides `cdb.exe`, is installed from the Store or with `winget install Microsoft.WinDbg`. |
+| PawnIO CPU sensors | From an elevated prompt, the PawnIO driver is installed and a worker loads its module and lists the CPU channels it reads. Without elevation, the driver being installed is enough, since an elevated recorder, such as the service, can use it. `pawnio = off` in `blackbox.conf` is `OK` too. PawnIO is optional, so a missing driver warns, with the install command; an invalid `blackbox.conf` warns, and so does a processor it has nothing to read on, such as an AMD processor older than Zen; a driver that fails is `FAIL`. See [CPU registers through PawnIO](#cpu-registers-through-pawnio). |
 | Free space for MEMORY.DMP | The dump's volume has room for the dump at the next boot. |
 
 A crash key works from the restart after it was set. A PS/2 keyboard works in more freezes than
@@ -344,6 +345,7 @@ on an error, which it prints after `error:`, and 2 on a usage mistake.
 | `%ProgramData%\blackbox\archive` | Copies of dumps and kernel error reports, at most 2 GiB. Only SYSTEM and Administrators can read it. |
 | `%ProgramData%\blackbox\symbols` | The debugger's symbol cache. |
 | `%ProgramData%\blackbox\doctor-undo.txt` | The values `doctor --fix` replaced, which `doctor --undo` puts back. |
+| `%ProgramData%\blackbox\blackbox.conf` | Optional settings, which you write: `pawnio = off` turns the PawnIO readings off. See [CPU registers through PawnIO](#cpu-registers-through-pawnio). |
 
 `blackbox run` logs to the console instead. With `--data-dir`, the ring and the database are in
 that directory.
@@ -364,8 +366,12 @@ machine whose logs are full takes a few seconds and a few megabytes.
 | `igcl` | Intel GPU temperatures, power, clocks, utilization, fan and, on Arc cards, video memory in use | 100 ms, or 1 s if a read costs over 1 ms |
 | `d3dkmt` | Every GPU's temperature, power share, fan speed and memory clock | 100 ms |
 | `nvme` | NVMe temperatures, wear, spare, unsafe shutdowns and media errors | 10 s |
+| `pawnio` | With the PawnIO driver: Intel package temperature and limit reasons, or AMD Tctl and CCD temperatures | 100 ms, or 1 s if a read costs over 1 ms |
+| `pawnio-cores` | With the PawnIO driver, on Intel: each core's temperature and requested voltage (VID) | 1 s |
 
-None needs a driver beyond the graphics driver you already have, or elevation. A source that
+None of the sources above `pawnio` needs a driver beyond the graphics driver you already have,
+or elevation. The PawnIO sources need the PawnIO driver, which you install yourself, and an
+elevated recorder, such as the service. A source that
 has nothing to read here, such as NVML without an NVIDIA GPU, shows as `absent` in
 `blackbox status`. A source that fails while recording is
 retried with a growing delay, up to once a minute, and the log says when it fails and recovers.
@@ -398,3 +404,74 @@ The `adl` and `igcl` readings haven't been checked on real AMD or Intel GPUs yet
 AMD's and Intel's published headers and samples, and on a machine without those GPUs both
 sources show as `absent`. Compare their values with the vendor's own tool, such as AMD Software
 or Intel Graphics Software, before you rely on them.
+
+### CPU registers through PawnIO
+
+Windows gives programs no CPU temperatures and no reason when the processor slows down. Both sit
+in processor registers that only a kernel driver can read. blackbox reads them through
+[PawnIO](https://pawnio.eu), a signed driver that LibreHardwareMonitor also uses.
+blackbox never installs a driver itself: installing PawnIO is how you choose to have these
+readings.
+
+What it adds:
+
+| Processor | Channels | Every |
+| --- | --- | --- |
+| Intel | `cpu.package.temperature` | 100 ms |
+| Intel, family 6 | `cpu.limit_reasons.<reason>` and `cpu.ring.limit_reasons.<reason>`: 1 while that limit holds the cores, or the ring, below the frequency Windows asked for, else 0 | 100 ms |
+| Intel | `cpu.N.temperature` for each core, and on family 6 `cpu.N.vid`, the voltage the core asks for, in volts | 1 s |
+| AMD Zen (Ryzen, Threadripper and EPYC from 2017 on) | `cpu.tctl`, the temperature AMD's fan control reads; `cpu.tdie` too on the Ryzen 1600X, 1700X, 1800X and 2700X and Threadripper 1000 and 2000, whose Tctl reads 10 to 27 C above the die; `cpu.ccdN.temperature` for each chiplet | 100 ms |
+
+`N` is the number of the core's first logical processor, as in `cpu.N.frequency`, so on a
+processor with two threads per core the cores are `cpu.0`, `cpu.2`, `cpu.4` and so on. The
+reasons of `cpu.limit_reasons` are the status bits that the Intel SDM names for register 0x64F:
+`prochot`, `thermal`, `residency_state_regulation`, `running_average_thermal_limit`,
+`vr_thermal_alert`, `vr_thermal_design_current`, `other`, `pl1`, `pl2`, `max_turbo_limit` and
+`turbo_transition_attenuation`. Those of `cpu.ring.limit_reasons` are `prochot`, `thermal`,
+`vr_thermal_alert`, `amps`, `pl1` and `pl2`. `blackbox tail --channel limit_reasons` shows them.
+
+The per-core channels are read once a second, because reading a core's register wakes that core
+when it sleeps, which would change the power and frequency the recorder is there to watch.
+Package-wide registers are read every 100 ms on whatever core blackbox already runs on.
+
+To add them:
+
+1. Install PawnIO from an elevated prompt:
+
+   ```powershell
+   winget install namazso.PawnIO
+   ```
+
+2. Restart the recorder: `Restart-Service blackbox` from the elevated prompt for the service, or
+   start `blackbox run` again from an elevated prompt.
+3. Check `blackbox status`. `pawnio` lists its channels, the driver's version and what a read
+   costs. Without the driver it says `absent` and how to install it. `blackbox doctor` from an
+   elevated prompt starts a worker and says how many channels it reads.
+
+blackbox only reads. It calls only the read functions of the two PawnIO modules it carries,
+`IntelMSR` and `AMDFamily17`, and those modules only read the registers they list. Every driver
+call happens in a separate process, `blackbox pawnio-worker`, which the recorder starts. If a
+read hangs, the recorder stops that process and starts another after a delay, and the other
+sources go on recording meanwhile. The AMD temperature reads take the `Global\Access_PCI` mutex
+that LibreHardwareMonitor uses, so the two programs don't collide.
+
+To turn the PawnIO readings off without uninstalling the driver, write the line
+`pawnio = off` to `%ProgramData%\blackbox\blackbox.conf` from an elevated PowerShell prompt, then
+restart the recorder:
+
+```powershell
+Set-Content "$env:ProgramData\blackbox\blackbox.conf" 'pawnio = off'
+```
+
+`pawnio = on` is the default. Any other content in that file is an error: the PawnIO readings
+stay off and `blackbox status` shows the line at fault. Other sources are unaffected. With
+`--data-dir`, the file belongs in that directory instead.
+
+Some games' anti-cheat software objects to kernel drivers. FACEIT blocked PawnIO until PawnIO
+2.1.0 because its signing certificate had been shared with cheat software. Whether Riot Vanguard,
+Easy Anti-Cheat or BattlEye object to PawnIO is unknown. Some anti-cheats object to a driver being
+installed at all, so `pawnio = off` may not be enough; if a game refuses to start, uninstall
+PawnIO from Windows Settings, under Apps.
+
+These readings are new and unverified on real hardware. The AMD readings follow Linux's
+`k10temp` driver; compare them with your vendor's tool before you rely on them.

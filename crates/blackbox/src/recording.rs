@@ -141,7 +141,7 @@ fn record(
             None
         }
     };
-    let opened = OpenedSources::open();
+    let opened = OpenedSources::open(location.pawnio_setting());
     let recorder = Recorder::new(opened.sources, opened.reports, SystemClock::start());
     started();
     let summary = recorder.run(ring, |ticker| stop.ticker(ticker.period()));

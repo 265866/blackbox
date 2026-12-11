@@ -4,7 +4,12 @@ Read this page to put blackbox on your machine and start its service. It shows h
 release or build from source, how to set up and remove the service, and how to update.
 
 blackbox runs on Windows 10 and 11 on x86-64. It needs no driver. Its service needs an
-administrator to install it.
+administrator to install it. For CPU temperatures, Intel limit reasons and core voltages, also
+install the PawnIO driver, as [Use blackbox](usage.md#cpu-registers-through-pawnio) shows:
+
+```powershell
+winget install namazso.PawnIO
+```
 
 Each [release](https://github.com/265866/blackbox/releases) has one archive per
 platform:

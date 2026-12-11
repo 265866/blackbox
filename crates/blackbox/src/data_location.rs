@@ -1,7 +1,8 @@
 use std::error::Error;
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 
+use blackbox_core::{PawnioSetting, SETTINGS_FILE, Settings};
 use blackbox_win::{Elevation, FileAccess};
 
 /// The ring's file name in the data directory.
@@ -97,6 +98,21 @@ impl DataLocation {
     /// The incident database.
     pub(crate) fn database(&self) -> PathBuf {
         self.dir.join(DATABASE_FILE)
+    }
+
+    /// Whether the recorder may use the `PawnIO` driver, from `blackbox.conf` in the data
+    /// directory, `on` when there is no such file; or why the file couldn't be read, which
+    /// leaves `PawnIO` unused.
+    pub(crate) fn pawnio_setting(&self) -> Result<PawnioSetting, String> {
+        let path = self.dir.join(SETTINGS_FILE);
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(PawnioSetting::On),
+            Err(error) => return Err(format!("{} couldn't be read: {error}", path.display())),
+        };
+        Settings::parse(&text)
+            .map(|settings| settings.pawnio)
+            .map_err(|error| format!("{} is invalid: {error}", path.display()))
     }
 
     /// Who may change the ring and the log: in `%ProgramData%\blackbox` a file only SYSTEM or

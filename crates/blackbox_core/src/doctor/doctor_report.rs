@@ -5,10 +5,11 @@ use crate::byte_size::ByteSize;
 use crate::doctor::crash_key::{CrashKeySetting, KeyboardCrashSettings};
 use crate::doctor::doctor_check::{DoctorCheck, Verdict};
 use crate::doctor::dump_settings::{CRASH_CONTROL_KEY, DEFAULT_MINIDUMPS, DumpSettings, DumpType};
-use crate::doctor::machine_facts::{MachineFacts, RecorderState, ServiceState};
+use crate::doctor::machine_facts::{MachineFacts, PawnioState, RecorderState, ServiceState};
 use crate::doctor::paging_file::{self, PagingFile, PagingFileSizing};
 use crate::doctor::registry_change::RegistryChange;
 use crate::incidents::Span;
+use crate::settings::SETTINGS_FILE;
 use crate::status_report::WriterPresence;
 
 /// The `MinidumpsCount` `doctor --fix` sets: ten times Windows' default of 5, about 50 MB of
@@ -60,6 +61,7 @@ impl DoctorReport {
                 service(&machine.service),
                 recorder(&machine.recorder),
                 debugger(machine),
+                pawnio(&machine.pawnio),
                 free_space(dump, machine),
             ],
         }
@@ -609,6 +611,77 @@ fn debugger(machine: &MachineFacts) -> DoctorCheck {
             "Dumps are archived but not analyzed, so incidents get no failure bucket or faulting \
              module.",
             Some("install WinDbg, such as with `winget install Microsoft.WinDbg`".to_owned()),
+        ),
+    }
+}
+
+fn pawnio(state: &PawnioState) -> DoctorCheck {
+    let name = "PawnIO CPU sensors";
+    let adds = "CPU temperatures, Intel limit reasons and core voltages, or AMD Tctl and CCD \
+                temperatures";
+    match state {
+        PawnioState::Ready { channels, detail } => check(
+            name,
+            Verdict::Ok,
+            format!("installed; the worker reads {channels} channels ({detail})"),
+            &format!("The recorder records {adds}."),
+            None,
+        ),
+        PawnioState::TurnedOff => check(
+            name,
+            Verdict::Ok,
+            format!("turned off by `pawnio = off` in {SETTINGS_FILE}"),
+            "The recorder never opens the driver, as you asked.",
+            None,
+        ),
+        PawnioState::NeedsElevation => check(
+            name,
+            Verdict::Ok,
+            "installed; this prompt isn't elevated, so it couldn't open the driver".to_owned(),
+            "Only an elevated recorder can use it, such as the blackbox service, which runs as \
+             SYSTEM. Run `blackbox doctor` from an elevated prompt to check that its module \
+             loads.",
+            None,
+        ),
+        PawnioState::NotInstalled => check(
+            name,
+            Verdict::Warn,
+            "the PawnIO driver isn't installed".to_owned(),
+            &format!(
+                "Optional. With it the recorder also records {adds}, which show whether the \
+                 processor overheated or throttled before a crash."
+            ),
+            Some(
+                "optional: run `winget install namazso.PawnIO` elevated, then restart the \
+                 recorder"
+                    .to_owned(),
+            ),
+        ),
+        PawnioState::BadSettings { reason } => check(
+            name,
+            Verdict::Warn,
+            format!("left off: {reason}"),
+            "The recorder doesn't use the driver while the settings file is invalid.",
+            Some(format!(
+                "write `pawnio = on` or `pawnio = off` in {SETTINGS_FILE}, or delete it"
+            )),
+        ),
+        PawnioState::NothingToRead { reason } => check(
+            name,
+            Verdict::Warn,
+            format!("installed, but nothing to read here: {reason}"),
+            "The recorder records no CPU registers on this processor.",
+            None,
+        ),
+        PawnioState::Failed { reason } => check(
+            name,
+            Verdict::Fail,
+            format!("installed, but it failed: {reason}"),
+            &format!("The recorder records none of the {adds} the driver should give."),
+            Some(format!(
+                "reinstall PawnIO with `winget install namazso.PawnIO`, or turn it off with \
+                 `pawnio = off` in {SETTINGS_FILE}"
+            )),
         ),
     }
 }

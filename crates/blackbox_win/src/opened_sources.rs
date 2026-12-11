@@ -1,10 +1,11 @@
-use blackbox_core::{Prominence, Source, SourceReport};
+use blackbox_core::{PawnioSetting, Prominence, Source, SourceReport};
 
 use crate::adl_source::AdlSource;
 use crate::d3dkmt_source::D3dkmtSource;
 use crate::igcl_source::IgclSource;
 use crate::nvme_source::NvmeSource;
 use crate::nvml_source::{NvmlLane, NvmlSource};
+use crate::pawnio_source::PawnioSource;
 use crate::pdh_source::PdhSource;
 
 /// Every source that found something to read on this machine, and a report from each, found
@@ -18,10 +19,11 @@ pub struct OpenedSources {
 }
 
 impl OpenedSources {
-    /// Opens every driverless source. None of them needs elevation, and a source that is
-    /// absent or fails leaves a report instead.
+    /// Opens every driverless source, then the `PawnIO` sources when `pawnio`, the setting or
+    /// why it couldn't be read, allows them. None of the driverless sources needs elevation,
+    /// and a source that is absent or fails leaves a report instead.
     #[must_use]
-    pub fn open() -> Self {
+    pub fn open(pawnio: Result<PawnioSetting, String>) -> Self {
         let mut opened = Self::default();
         PdhSource::open().collect_into(&mut opened.sources, &mut opened.reports);
         let nvml = NvmlSource::open(NvmlLane::Fast);
@@ -40,6 +42,9 @@ impl OpenedSources {
         D3dkmtSource::open(adapter_prominence)
             .collect_into(&mut opened.sources, &mut opened.reports);
         NvmeSource::open().collect_into(&mut opened.sources, &mut opened.reports);
+        for source in PawnioSource::open(pawnio) {
+            source.collect_into(&mut opened.sources, &mut opened.reports);
+        }
         opened
     }
 }
