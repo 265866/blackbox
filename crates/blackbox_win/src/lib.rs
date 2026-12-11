@@ -19,6 +19,7 @@ mod event_reader;
 mod event_subscription;
 mod file_access;
 mod found;
+mod library;
 mod local_zone;
 mod log_file;
 mod machine_snapshot;
