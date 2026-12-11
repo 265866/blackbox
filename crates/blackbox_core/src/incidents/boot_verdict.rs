@@ -19,8 +19,8 @@ pub const SUDDEN_GAP: Duration = Duration::from_mins(2);
 /// have been off, which Windows can't tell apart from a hang.
 pub const LONGEST_FREEZE: Duration = Duration::from_hours(1);
 
-/// How much earlier than the real stop `EventLog` 6008's last-alive time can be: Windows writes
-/// that stamp once a minute (`TimeStampInterval`).
+/// Extra time allowed for `EventLog` 6008 when classifying a sudden stop. The stamp can lag
+/// by more than this allowance, so a longer gap alone cannot establish a freeze.
 const ALIVE_STAMP_SLACK: Duration = Duration::from_mins(1);
 
 /// How far before the end of a session the failures logged in it count as related.
@@ -171,7 +171,7 @@ impl<'events> Tree<'events> {
             self.reasons.push(match alive {
                 Some(alive) => format!(
                     "EventLog 6008: the previous shutdown was unexpected; Windows was last \
-                     known alive at {} (stamped once a minute)",
+                     known alive at {} (a stamp that can be minutes late)",
                     utc_text(alive)
                 ),
                 None => "EventLog 6008: the previous shutdown was unexpected".to_owned(),
@@ -385,7 +385,16 @@ impl<'events> Tree<'events> {
         }
         let slack = self.last_sign_of_life();
         let gap = self.last_alive.map(|alive| self.evidence.boot.since(alive));
+        let from_stamp = slack > Duration::ZERO;
         let class = match gap {
+            Some(gap) if from_stamp && gap > SUDDEN_GAP + slack => {
+                self.reasons.push(format!(
+                    "Windows' last-alive stamp is {} before the boot, but Windows can write that \
+                     stamp minutes late, so a freeze can't be told from a sudden stop",
+                    Span(gap)
+                ));
+                IncidentClass::HardResetOrPowerLoss
+            }
             Some(gap) if gap > SUDDEN_GAP + slack && gap <= LONGEST_FREEZE + slack => {
                 self.reasons.push(format!(
                     "{} passed between the last sign of life and the boot, longer than a \
@@ -440,7 +449,7 @@ impl<'events> Tree<'events> {
                  {} before Windows started again, with no bug check or button press",
                 Span(gap)
             ),
-            (_, Some(gap)) => format!(
+            (_, Some(gap)) if !from_stamp || gap <= SUDDEN_GAP + slack => format!(
                 "Stopped with no bug check or button press, {} before Windows started again",
                 Span(gap)
             ),
@@ -458,8 +467,7 @@ impl<'events> Tree<'events> {
     }
 
     /// Takes the session's last sign of life from the recorder's newest sample, or else from
-    /// `EventLog` 6008's last-alive stamp, and returns how much earlier than the real stop that
-    /// can be: nothing for the recorder, [`ALIVE_STAMP_SLACK`] for the stamp.
+    /// `EventLog` 6008's last-alive stamp. Only the stamp gets [`ALIVE_STAMP_SLACK`].
     fn last_sign_of_life(&mut self) -> Duration {
         if self.alive_from_recording() {
             return Duration::ZERO;

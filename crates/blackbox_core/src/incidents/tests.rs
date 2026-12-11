@@ -588,7 +588,7 @@ fn a_power_button_timestamp_is_a_held_button_at_that_time() {
 }
 
 #[test]
-fn the_gap_from_the_last_sign_of_life_tells_a_sudden_stop_from_a_silence() {
+fn windows_alive_stamp_tells_a_sudden_stop_but_not_a_silence() {
     let fields = restart_fields(0, "0x0", ZERO_RESTART, "false");
     let cases = [
         (
@@ -598,7 +598,7 @@ fn the_gap_from_the_last_sign_of_life_tells_a_sudden_stop_from_a_silence() {
         ),
         (
             dirty_binary(2026, 12, 1, 11, 54),
-            IncidentClass::SilentThenReset,
+            IncidentClass::HardResetOrPowerLoss,
             "six minutes",
         ),
         (
@@ -628,13 +628,18 @@ fn the_gap_from_the_last_sign_of_life_tells_a_sudden_stop_from_a_silence() {
         let incident = incidents.first().expect("an incident");
         assert_eq!(incident.class, class, "{case}: {:?}", incident.reasons);
         assert!(incident.gap.is_some(), "{case}: the gap is recorded");
-        if class == IncidentClass::SilentThenReset {
+        if case == "six minutes" {
+            assert_eq!(
+                incident.summary, "Stopped with no bug check or button press",
+                "{case}: the stamp's gap isn't claimed as a silence"
+            );
             assert!(
                 incident
-                    .summary
-                    .starts_with("Went silent, then was reset or lost power and was switched"),
-                "{case}: a silence can't be told from a power loss: {}",
-                incident.summary
+                    .reasons
+                    .iter()
+                    .any(|reason| reason.contains("a freeze can't be told from a sudden stop")),
+                "{case}: {:?}",
+                incident.reasons
             );
         }
     }
@@ -685,8 +690,8 @@ fn a_re_logged_blue_screen_report_is_no_bug_check() {
     let incident = incidents.first().expect("an incident");
     assert_eq!(
         incident.class,
-        IncidentClass::SilentThenReset,
-        "classified by the gap: {:?}",
+        IncidentClass::HardResetOrPowerLoss,
+        "not a bug check: {:?}",
         incident.reasons
     );
 }
