@@ -1,2 +1,5 @@
 [files]
-extend-exclude = ["Cargo.lock"]
+# The recorded debugger output a test reads holds symbol names, such as `wil::` and
+# `__scrt_common_main_seh`, and register values that aren't words, kept as the debugger printed
+# them.
+extend-exclude = ["Cargo.lock", "crates/blackbox_core/src/dumps/user_mode_analysis.txt"]
