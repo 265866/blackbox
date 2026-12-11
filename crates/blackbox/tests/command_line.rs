@@ -203,3 +203,56 @@ fn decode_reads_the_system_log_as_text_and_json() {
         "a JSON array: {printed}"
     );
 }
+
+#[test]
+fn doctor_prints_every_check_and_changes_nothing() {
+    let scratch = ScratchDir::new("doctor");
+    let output = run_in(&scratch.0, &["doctor"]);
+    assert!(output.status.success(), "doctor should exit 0: {output:?}");
+    let text = stdout(&output);
+    for name in [
+        "Crash dump type:",
+        "Restart after a bug check:",
+        "Keep MEMORY.DMP when space is low:",
+        "Small dumps kept:",
+        "Dump files:",
+        "Page file for the dump:",
+        "Crash key:",
+        "blackbox service:",
+        "Recorder: no ring at",
+        "Debugger for dump analysis:",
+        "Free space for MEMORY.DMP:",
+        "Nothing was changed.",
+    ] {
+        assert!(
+            text.contains(name),
+            "the report should hold {name:?}:\n{text}"
+        );
+    }
+    assert!(
+        fs::read_dir(&scratch.0)
+            .expect("the scratch directory reads")
+            .next()
+            .is_none(),
+        "doctor writes nothing into the data directory"
+    );
+}
+
+#[test]
+fn analyze_refuses_a_missing_dump() {
+    let scratch = ScratchDir::new("analyze-missing");
+    let missing = scratch.0.join("missing.dmp");
+    let output = run_in(
+        &scratch.0,
+        &["analyze", missing.to_str().expect("the path is UTF-8")],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "a missing dump fails: {output:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("there is no dump file at"),
+        "the error names the problem: {output:?}"
+    );
+}
