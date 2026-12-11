@@ -318,8 +318,8 @@ impl Adl {
         // and the library is freed without destroying one.
         let status = unsafe { create(allocate, 1, &raw mut context) };
         if status != OK || context.is_null() {
-            return Err(Unavailable::Failed(format!(
-                "ADL2_Main_Control_Create returned {status}"
+            return Err(Unavailable::Absent(format!(
+                "the AMD driver is installed but ADL found no AMD GPU to open (ADL2_Main_Control_Create returned {status})"
             )));
         }
         Ok(Self {
@@ -340,6 +340,9 @@ impl Adl {
         let Ok(len) = usize::try_from(count) else {
             return Vec::new();
         };
+        if len == 0 {
+            return Vec::new();
+        }
         let mut infos: Vec<AdapterInfo> = (0..len).map(|_| AdapterInfo::zeroed()).collect();
         let Ok(bytes) = i32::try_from(len * size_of::<AdapterInfo>()) else {
             return Vec::new();

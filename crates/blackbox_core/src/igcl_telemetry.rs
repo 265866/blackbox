@@ -93,7 +93,11 @@ impl IgclGpu {
             IgclQuantity::Joules,
             seconds,
         );
-        let power = if telemetry.card_energy.supported {
+        let power = if telemetry
+            .card_energy
+            .value_in(IgclQuantity::Joules)
+            .is_some()
+        {
             card
         } else {
             gpu
@@ -339,7 +343,7 @@ mod tests {
     }
 
     #[test]
-    fn a_counter_in_the_wrong_unit_gives_no_rate() {
+    fn a_card_counter_in_the_wrong_unit_falls_back_to_the_chips() {
         let mut gpu = IgclGpu::default();
         let mut first = telemetry(100.0, 5000.0, 40.0);
         first.card_energy.units = SECONDS;
@@ -347,10 +351,21 @@ mod tests {
         second.card_energy.units = SECONDS;
         gpu.readings(&first, None);
         let readings = gpu.readings(&second, None);
+        assert!(
+            close(readings.get(GpuMetric::Power), 50.0),
+            "the chip's 2500 J to 2505 J in 0.1 s: {:?}",
+            readings.get(GpuMetric::Power)
+        );
+
+        let mut gpu = IgclGpu::default();
+        first.gpu_energy.units = SECONDS;
+        second.gpu_energy.units = SECONDS;
+        gpu.readings(&first, None);
+        let readings = gpu.readings(&second, None);
         assert_eq!(
             readings.get(GpuMetric::Power),
             None,
-            "energy must be in joules"
+            "no counter in joules gives no power"
         );
     }
 }

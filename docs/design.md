@@ -93,7 +93,8 @@ the process. The service reports the stop as pending with a 5-second wait hint m
 
 `adl` and `igcl` follow `nvml`: each loads its vendor's library from System32 at run time, never
 from the search path and never bundled, since the libraries come with the graphics driver and
-aren't ours to ship. No library means no driver, and the source is absent, not failed. Each GPU
+aren't ours to ship. No library means no driver, and a library that starts but finds no GPU
+means the driver was left behind; either way the source is absent, not failed. Each GPU
 gets a key of its vendor and its place in PCI bus order, `amdgpu0` or `intelgpu0`, so it keeps
 its channels across boots and never shares a key with an NVIDIA `gpu0`. ADL lists a logical
 adapter per display output, so its entries are merged by PCI location first. Channels that mean

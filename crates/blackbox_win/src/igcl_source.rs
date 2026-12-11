@@ -509,8 +509,8 @@ impl Igcl {
         // On failure no handle exists, and the library is freed without closing one.
         let status = unsafe { init(&raw mut args, &raw mut handle) };
         if status != SUCCESS || handle.is_null() {
-            return Err(Unavailable::Failed(format!(
-                "ctlInit returned {status:#010x}"
+            return Err(Unavailable::Absent(format!(
+                "the Intel graphics driver is installed but IGCL found no Intel GPU to open (ctlInit returned {status:#010x})"
             )));
         }
         Ok(Self {
