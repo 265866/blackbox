@@ -166,7 +166,8 @@ copy in `%ProgramFiles%\blackbox` that only administrators can change, so the mo
 changes only with the program; module files beside the executable would need the same protection
 and their own checks, and the driver checks each module's signature anyway. 0.2.12 is the first
 release whose `IntelMSR` allows reading 0x64F and 0x6B1. The modules are under the LGPL 2.1 or
-later; the release's `THIRD-PARTY-LICENSES.html` holds the license and where their source is. The
+later; their exact source is in `crates/blackbox_win/pawnio/source`, and the release's
+`THIRD-PARTY-LICENSES.html` holds the license and where the source is. The
 driver is under the GPL with an exception for programs that use it only through its device I/O
 controls, as blackbox does: `IOCTL_PIO_LOAD_BINARY`, `IOCTL_PIO_EXECUTE_FN` and
 `IOCTL_PIO_VERSION`, from the driver's `pawnio_um.h`, with the call layout of its `PawnIOLib`.

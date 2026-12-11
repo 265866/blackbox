@@ -16,9 +16,10 @@ const DEVICE_PATH: &str = r"\\?\GLOBALROOT\Device\PawnIO";
 
 /// `PawnIO.Modules` 0.2.12's signed `IntelMSR.bin`, unmodified (SHA-256
 /// `30a5a302283de1e080dfee99e686eca91d7e53e911095cb91a320fb961f1ce12`), LGPL-2.1-or-later:
-/// <https://github.com/namazso/PawnIO.Modules/releases/tag/0.2.12>. It is carried inside the
-/// program, so the module the service loads can only change with the program, which only an
-/// administrator can replace. The driver checks its signature before it runs it.
+/// <https://github.com/namazso/PawnIO.Modules/releases/tag/0.2.12>, whose source is in
+/// `pawnio/source`. It is carried inside the program, so the module the service loads can only
+/// change with the program, which only an administrator can replace. The driver checks its
+/// signature before it runs it.
 pub(crate) const INTEL_MSR: &[u8] = include_bytes!("../pawnio/IntelMSR.bin");
 
 /// `PawnIO.Modules` 0.2.12's signed `AMDFamily17.bin`, unmodified (SHA-256
