@@ -7,6 +7,15 @@ use clap::builder::{PathBufValueParser, RangedU64ValueParser};
 use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 
+/// How `blackbox decode` prints what it decoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DecodeOutput {
+    /// A summary and fingerprint per event, then the distinct fingerprints.
+    Text,
+    /// The decoded evidence of each event as a JSON array, without the raw records.
+    Json,
+}
+
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Invocation {
@@ -23,6 +32,11 @@ pub(crate) enum Invocation {
     Uninstall,
     /// Show the ring's state.
     Status { data_dir: Option<PathBuf> },
+    /// Decode the crash evidence in the event log.
+    Decode {
+        since: Option<Duration>,
+        output: DecodeOutput,
+    },
     /// Show recent samples.
     Tail {
         data_dir: Option<PathBuf>,
@@ -53,6 +67,16 @@ impl Invocation {
             Some(("install", _)) => Self::Install,
             Some(("uninstall", _)) => Self::Uninstall,
             Some(("status", _)) => Self::Status { data_dir },
+            Some(("decode", decode)) => Self::Decode {
+                since: decode
+                    .get_one::<u64>("since")
+                    .map(|&days| Duration::from_hours(days * 24)),
+                output: if decode.get_flag("json") {
+                    DecodeOutput::Json
+                } else {
+                    DecodeOutput::Text
+                },
+            },
             Some(("tail", tail)) => Self::Tail {
                 data_dir,
                 seconds: tail.get_one::<u64>("seconds").copied().unwrap_or(5),
@@ -130,6 +154,24 @@ fn command() -> Command {
                 .action(ArgAction::SetTrue)
                 .help("Show how long ago each value last changed"),
         );
+    let decode = Command::new("decode")
+        .about(
+            "Decode the WHEA hardware errors, bug checks and unexpected restarts in the System \
+             log, each with a fingerprint to search for",
+        )
+        .arg(
+            Arg::new("since")
+                .long("since")
+                .value_name("DAYS")
+                .value_parser(RangedU64ValueParser::<u64>::new().range(1..=36_500))
+                .help("Read only the events of the last DAYS days [default: the whole log]"),
+        )
+        .arg(
+            Arg::new("json")
+                .long("json")
+                .action(ArgAction::SetTrue)
+                .help("Print the decoded evidence as JSON"),
+        );
     Command::new("blackbox")
         .version(env!("CARGO_PKG_VERSION"))
         .about(
@@ -154,6 +196,7 @@ fn command() -> Command {
                 .about("Show where the ring is, how fresh it is and what each source found"),
         )
         .subcommand(tail)
+        .subcommand(decode)
 }
 
 #[cfg(test)]
@@ -164,7 +207,7 @@ mod tests {
 
     use blackbox_core::{AgeDisplay, TailColumns};
 
-    use super::Invocation;
+    use super::{DecodeOutput, Invocation};
 
     fn parse(arguments: &[&str]) -> Result<Invocation, clap::Error> {
         let arguments: Vec<OsString> = ["blackbox"]
@@ -215,6 +258,27 @@ mod tests {
             },
             "two patterns and ages"
         );
+    }
+
+    #[test]
+    fn decode_reads_days_and_the_output_form() {
+        assert_eq!(
+            parse(&["decode"]).expect("valid"),
+            Invocation::Decode {
+                since: None,
+                output: DecodeOutput::Text,
+            },
+            "the whole log as text"
+        );
+        assert_eq!(
+            parse(&["decode", "--since", "60", "--json"]).expect("valid"),
+            Invocation::Decode {
+                since: Some(Duration::from_hours(60 * 24)),
+                output: DecodeOutput::Json,
+            },
+            "60 days as JSON"
+        );
+        assert!(parse(&["decode", "--since", "0"]).is_err(), "zero days");
     }
 
     #[test]

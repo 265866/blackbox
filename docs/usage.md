@@ -1,8 +1,8 @@
 # Use blackbox
 
 This page is for someone who has blackbox installed and wants to record, check the recorder,
-and read what the hardware did before a crash. It covers every command and where the files
-live. [Install](install.md) covers getting the program.
+read what the hardware did before a crash, and decode what Windows recorded about it. It covers
+every command and where the files live. [Install](install.md) covers getting the program.
 
 The commands are for PowerShell or Command Prompt.
 
@@ -83,6 +83,68 @@ one fails with `another blackbox recorder is already writing`.
 Copy `ring.bin` somewhere safe before the service has run for another half hour, since the ring
 then starts to overwrite the crash.
 
+## Decode what Windows recorded
+
+`blackbox decode` reads the hardware errors, bug checks and unexpected restarts that Windows
+wrote to the System log, decodes each one, and prints a fingerprint you can search the web for.
+It needs no elevation and doesn't need the recorder.
+
+1. Decode the last 60 days:
+
+   ```powershell
+   blackbox decode --since 60
+   ```
+
+   Each event prints its local time, provider and event ID, what it means, and a `Search:` line:
+
+   ```text
+   2026-12-07 21:13:35.642 UTC-08:00  Microsoft-Windows-WHEA-Logger 19
+     Corrected Machine Check: Internal parity error, bank 0, APIC ID 7, corrected, MCi_STATUS 0x9000004000010005 [VAL EN], corrected count 1, GenuineIntel 906ED
+     Search: WHEA-Logger 19 Corrected Machine Check Internal parity error bank 0 MCi_STATUS 0x9000000000010005 GenuineIntel 906ED
+   ```
+
+2. Read the summary at the end. It lists each distinct failure once, with how many times it
+   happened and when it first and last happened:
+
+   ```text
+   24 events, 4 distinct fingerprints:
+       2 x  2026-10-29 21:33:26.953 UTC-07:00 to 2026-10-29 21:33:42.311 UTC-07:00  BSOD 0x1A MEMORY_MANAGEMENT 0x9696
+      16 x  2026-10-30 23:43:04.265 UTC-07:00 to 2026-12-07 21:13:35.642 UTC-08:00  WHEA-Logger 19 Corrected Machine Check Internal parity error bank 0 MCi_STATUS 0x9000000000010005 GenuineIntel 906ED
+   ```
+
+   A bug check appears twice, as `BugCheck` event 1001 and as Kernel-Power event 41, and both
+   give the same fingerprint.
+
+3. Search for the text after `Search:`. It holds only values that stay the same each time the
+   same failure happens, so other people's reports of it match. Its `MCi_STATUS` leaves out the
+   bits that change between reports of one error: `OVER`, Intel's corrected error count and
+   threshold status, and on AMD Scalable MCA the core that reported it. So it can differ from
+   the value in the summary line above it, which shows the register as Event Viewer does.
+
+4. To keep the evidence or read it with another tool, print JSON:
+
+   ```powershell
+   blackbox decode --since 60 --json > decoded.json
+   ```
+
+   The file is an array with one object per event, oldest first. Each object holds the summary,
+   the search string and grouping key, the event's provider, ID and UTC time, and what it says:
+   for a WHEA event, the error source, the machine check (bank, `MCi_STATUS` with its severity,
+   flags and error code, APIC ID, and AMD's `IPID` and `SYND`), the CPU signature, the record's
+   severity and section type names; for a bug check, the code, name, parameters and NTSTATUS
+   texts; for an unexpected restart, its bug check and the power button and sleep fields. It leaves
+   out the record's raw bytes, which hold values that can identify the machine, such as its
+   platform ID and a PCI Express device's serial number.
+
+blackbox doesn't say what caused a failure. It names each code as the specification or Windows
+itself names it, and leaves the research to you.
+
+| Event | What `decode` reads from it |
+| --- | --- |
+| WHEA-Logger, any ID | The `RawData` record: its sections, the machine check bank, `MCi_STATUS` and its error code, AMD's `IPID` and `SYND`, the CPU signature, memory and PCI Express details |
+| `BugCheck` 1001 | The bug check code and its four parameters, named from Windows' own message table |
+| Kernel-Power 41 | The bug check before the restart, if any, and whether the power button was pressed or held |
+
 ## Commands
 
 | Command | Does |
@@ -90,6 +152,7 @@ then starts to overwrite the crash.
 | `blackbox run [--duration SECONDS]` | Records in the foreground until Ctrl+C or the duration ends. |
 | `blackbox status` | Shows the ring, whether a recorder writes it, the newest sample, how the last session ended, and every source and channel. |
 | `blackbox tail [--seconds N] [--channel TEXT]... [--all] [--ages]` | Prints the samples of the last `N` seconds before the newest, 5 by default, one row each. |
+| `blackbox decode [--since DAYS] [--json]` | Decodes the WHEA errors, bug checks and unexpected restarts in the System log, oldest first, each with a search fingerprint. Without `--since` it reads the whole log. |
 | `blackbox install` | Copies the program to `%ProgramFiles%\blackbox`, registers that copy as the service and starts it. Needs an elevated prompt. |
 | `blackbox uninstall` | Stops and removes the service and the copy, keeping the ring and log. Needs an elevated prompt. |
 | `blackbox service` | The service's entry point. The service control manager runs it; from a prompt it fails. |

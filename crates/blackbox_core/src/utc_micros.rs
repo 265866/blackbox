@@ -34,6 +34,47 @@ impl UtcMicros {
         Self(self.0.saturating_sub(micros))
     }
 
+    /// The UTC time in `text`, written as the event log writes `SystemTime`, such as
+    /// `2026-12-08T05:13:35.6427780Z`: a date, `T`, a time with an optional fraction of a second,
+    /// and `Z`. Digits of the fraction past the microsecond are dropped.
+    ///
+    /// Returns `None` for any other form or a field out of range.
+    #[must_use]
+    pub fn parse_utc(text: &str) -> Option<Self> {
+        let (date, time) = text.strip_suffix('Z')?.split_once('T')?;
+        let mut date_parts = date.split('-');
+        let year: i64 = number(date_parts.next()?, 4)?;
+        let month: i64 = number(date_parts.next()?, 2)?;
+        let day: i64 = number(date_parts.next()?, 2)?;
+        let (clock, fraction) = time.split_once('.').unwrap_or((time, ""));
+        let mut clock_parts = clock.split(':');
+        let hour: i64 = number(clock_parts.next()?, 2)?;
+        let minute: i64 = number(clock_parts.next()?, 2)?;
+        let second: i64 = number(clock_parts.next()?, 2)?;
+        if date_parts.next().is_some()
+            || clock_parts.next().is_some()
+            || !(1..=12).contains(&month)
+            || !(1..=CivilDate::days_in_month(year, month)).contains(&day)
+            || hour > 23
+            || minute > 59
+            || second > 59
+            || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        let mut micros = 0;
+        for position in 0..6 {
+            let digit = fraction
+                .as_bytes()
+                .get(position)
+                .map_or(0, |byte| byte - b'0');
+            micros = micros * 10 + i64::from(digit);
+        }
+        let days = CivilDate { year, month, day }.to_days();
+        let seconds = days * 86_400 + hour * 3600 + minute * 60 + second;
+        Some(Self(seconds.checked_mul(1_000_000)?.checked_add(micros)?))
+    }
+
     /// This time on the clock of `zone`, at the offset it has at this time.
     #[must_use]
     pub fn local_in(self, zone: &dyn TimeZone) -> LocalTime {
@@ -158,6 +199,39 @@ impl CivilDate {
         let year = year_of_era + era * 400 + i64::from(month <= 2);
         Self { year, month, day }
     }
+
+    /// The days from 1970-01-01 to this date, by Howard Hinnant's `days_from_civil`.
+    fn to_days(&self) -> i64 {
+        let year = self.year - i64::from(self.month <= 2);
+        let era = year.div_euclid(400);
+        let year_of_era = year.rem_euclid(400);
+        let month_index = if self.month > 2 {
+            self.month - 3
+        } else {
+            self.month + 9
+        };
+        let day_of_year = (153 * month_index + 2) / 5 + self.day - 1;
+        let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+        era * 146_097 + day_of_era - 719_468
+    }
+
+    /// The number of days in `month` of `year`.
+    fn days_in_month(year: i64, month: i64) -> i64 {
+        match month {
+            2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        }
+    }
+}
+
+/// The number in `text`, which is exactly `width` ASCII digits.
+fn number(text: &str, width: usize) -> Option<i64> {
+    if text.len() != width || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 #[cfg(test)]
@@ -210,6 +284,47 @@ mod tests {
             "1969-12-31 23:59:59.999 UTC+00:00",
             "one millisecond before the epoch"
         );
+    }
+
+    #[test]
+    fn an_event_log_time_parses_to_the_microsecond() {
+        let time = UtcMicros::parse_utc("2026-12-08T05:13:35.6427780Z").expect("valid");
+        assert_eq!(
+            time.local(UtcOffset::UTC).to_string(),
+            "2026-12-08 05:13:35.642 UTC+00:00",
+            "the calendar fields"
+        );
+        assert_eq!(
+            time.micros() % 1_000_000,
+            642_778,
+            "the seventh digit is dropped"
+        );
+        assert_eq!(
+            UtcMicros::parse_utc("1970-01-01T00:00:00Z"),
+            Some(UtcMicros::from_micros(0)),
+            "no fraction"
+        );
+        assert_eq!(
+            UtcMicros::parse_utc("2024-02-29T12:34:56.789Z"),
+            Some(UtcMicros::from_micros(1_709_210_096_789_000)),
+            "a leap day"
+        );
+    }
+
+    #[test]
+    fn other_forms_of_time_are_refused() {
+        for text in [
+            "2026-12-08T05:13:35",
+            "2026-12-08 05:13:35Z",
+            "2025-02-29T00:00:00Z",
+            "2026-13-01T00:00:00Z",
+            "2026-12-08T24:00:00Z",
+            "2026-12-08T05:13:35.6x7Z",
+            "26-12-08T05:13:35Z",
+            "2026-12-08T05:13:35:01Z",
+        ] {
+            assert_eq!(UtcMicros::parse_utc(text), None, "{text}");
+        }
     }
 
     #[test]

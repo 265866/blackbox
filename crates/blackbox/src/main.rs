@@ -1,6 +1,7 @@
 //! `blackbox`: Records hardware sensors and Windows crash evidence in the background, so you can see what happened before a crash, freeze or sudden shutdown.
 
 mod data_location;
+mod decoding;
 mod invocation;
 mod logging;
 mod reading;
@@ -42,6 +43,7 @@ fn main() -> ExitCode {
         Invocation::Install => service_setup::install(),
         Invocation::Uninstall => service_setup::uninstall(),
         Invocation::Status { data_dir } => reading::status(data_dir),
+        Invocation::Decode { since, output } => decoding::decode(since, output),
         Invocation::Tail {
             data_dir,
             seconds,
