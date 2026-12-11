@@ -90,7 +90,7 @@ pub(crate) fn uninstall() -> Result<(), Box<dyn Error>> {
     }
     writeln!(
         out,
-        "The ring and log stay in {}; delete that directory to remove them.",
+        "The ring, log and incident database stay in {}; delete that directory to remove them.",
         data.display()
     )?;
     Ok(())

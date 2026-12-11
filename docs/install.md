@@ -56,16 +56,18 @@ elevated prompt; it doesn't ask Windows to elevate it.
 
 ## Update
 
-1. From an elevated prompt, run `blackbox uninstall`. The ring stays.
+1. From an elevated prompt, run `blackbox uninstall`. The ring and the incident database stay.
 2. Replace your `blackbox.exe` with the new release.
 3. Run `blackbox install` again, which copies the new version for the service.
 
 A release that changes the ring's format says so in [CHANGELOG.md](../CHANGELOG.md). The new
 version then refuses the old `ring.bin` with an error that names it; move it away to keep it, or
-delete it.
+delete it. A new version upgrades `blackbox.db` to its schema when the service starts, and an
+older version then refuses it, so going back means moving it away.
 
 ## Remove
 
 1. From an elevated prompt, run `blackbox uninstall`. It stops and removes the service, its
    event log source and `%ProgramFiles%\blackbox`.
-2. Delete `%ProgramData%\blackbox`, which holds the ring and the log, and your `blackbox.exe`.
+2. Delete `%ProgramData%\blackbox`, which holds the ring, the incident database and the log, and
+   your `blackbox.exe`.

@@ -24,7 +24,7 @@ const NO_TIMEOUT: u32 = u32::MAX;
 
 /// An event log handle, closed when dropped.
 #[derive(Debug)]
-struct EvtHandle(EVT_HANDLE);
+pub(crate) struct EvtHandle(pub(crate) EVT_HANDLE);
 
 impl Drop for EvtHandle {
     #[expect(unsafe_code, reason = "EvtClose is a Win32 call")]
@@ -128,7 +128,7 @@ fn next_batch(query: &EvtHandle) -> Result<Vec<EvtHandle>, WinError> {
 
 /// The event's XML, as `EvtRender` writes it.
 #[expect(unsafe_code, reason = "EvtRender is a Win32 call")]
-fn render_xml(event: &EvtHandle) -> Result<String, WinError> {
+pub(crate) fn render_xml(event: &EvtHandle) -> Result<String, WinError> {
     let mut used = 0_u32;
     let mut properties = 0_u32;
     // SAFETY: A null context with EvtRenderEventXml renders the whole event; a zero-size null
@@ -172,13 +172,13 @@ fn render_xml(event: &EvtHandle) -> Result<String, WinError> {
 
 /// Each provider's metadata, opened once, or the error that opening it gave.
 #[derive(Debug, Default)]
-struct Publishers {
+pub(crate) struct Publishers {
     opened: HashMap<String, Result<EvtHandle, WinError>>,
 }
 
 impl Publishers {
     /// The message of `event`, from `provider`.
-    fn message(&mut self, provider: &str, event: &EvtHandle) -> EventMessage {
+    pub(crate) fn message(&mut self, provider: &str, event: &EvtHandle) -> EventMessage {
         let metadata = self
             .opened
             .entry(provider.to_owned())

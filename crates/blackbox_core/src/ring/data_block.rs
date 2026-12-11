@@ -156,8 +156,8 @@ fn block_crc(block: &Block) -> u32 {
     crc32c::crc32c(&copy)
 }
 
-/// The next frame of `cursor`.
-fn decode_frame(cursor: &mut ByteCursor<'_>, session: u32) -> Option<SampleFrame> {
+/// The next frame of `cursor`, written by `session`.
+pub(crate) fn decode_frame(cursor: &mut ByteCursor<'_>, session: u32) -> Option<SampleFrame> {
     let seq = cursor.u64()?;
     let mono = MonoNanos::from_nanos(cursor.u64()?);
     let utc = UtcMicros::from_micros(cursor.i64()?);

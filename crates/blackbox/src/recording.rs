@@ -3,9 +3,10 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
-use blackbox_core::{DEFAULT_RING_BLOCKS, RecordSummary, Recorder, SystemClock};
+use blackbox_core::{DEFAULT_RING_BLOCKS, RecordSummary, Recorder, RingSnapshot, SystemClock};
 use blackbox_win::{OpenedSources, RingFile, ServiceExit, StopEvent};
 
+use crate::capture::{self, CaptureStart, PreviousRecording};
 use crate::data_location::{DataLocation, DataUse};
 use crate::logging;
 
@@ -85,23 +86,56 @@ fn report(message: &str) {
     }
 }
 
-/// Opens the ring and every source, calls `started`, and records until `stop` is signaled.
-/// `run` and the service share it. Opening the sources can take seconds, so `run` starts its
-/// `--duration` timer in `started` rather than before.
+/// Opens the ring and every source, starts the event capture, calls `started`, and records
+/// until `stop` is signaled. `run` and the service share it. Opening the sources can take
+/// seconds, so `run` starts its `--duration` timer in `started` rather than before.
+///
+/// The capture runs on a thread of its own, started after the ring has been read for how the
+/// previous session ended. A capture that can't start is logged and the recording goes on.
 fn record(
     location: &DataLocation,
     stop: &StopEvent,
     started: impl FnOnce(),
 ) -> Result<RecordSummary, Box<dyn Error>> {
-    let ring = RingFile::open_for_recording(
+    let mut ring = RingFile::open_for_recording(
         &location.ring(),
         DEFAULT_RING_BLOCKS,
         location.file_access(),
     )?;
+    let previous = match RingSnapshot::read(&mut ring) {
+        Ok(snapshot) => PreviousRecording::from_ring(&snapshot),
+        Err(error) => {
+            tracing::warn!(%error, "the ring couldn't be read for how the last session ended");
+            PreviousRecording::default()
+        }
+    };
+    let capture = capture::spawn(CaptureStart {
+        database: location.database(),
+        access: location.file_access(),
+        ring: location.ring(),
+        previous,
+        stop: stop.try_clone()?,
+    });
+    let capture = match capture {
+        Ok(handle) => Some(handle),
+        Err(error) => {
+            tracing::error!(%error, "the capture thread couldn't start; recording without it");
+            None
+        }
+    };
     let opened = OpenedSources::open();
     let recorder = Recorder::new(opened.sources, opened.reports, SystemClock::start());
     started();
-    Ok(recorder.run(ring, |ticker| stop.ticker(ticker.period()))?)
+    let summary = recorder.run(ring, |ticker| stop.ticker(ticker.period()));
+    if let Some(handle) = capture {
+        if summary.is_err()
+            && let Err(error) = stop.signal()
+        {
+            tracing::error!(%error, "the capture thread couldn't be told to stop");
+        }
+        capture::join(handle);
+    }
+    Ok(summary?)
 }
 
 fn log_summary(summary: &RecordSummary) {

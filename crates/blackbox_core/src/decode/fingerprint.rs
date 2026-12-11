@@ -24,12 +24,37 @@ pub struct Fingerprint {
     pub grouping_key: String,
 }
 
-/// The microcode revision for the grouping key. No evidence decoded so far records the
-/// revision that was running when the error happened, and the revision running now may be a
-/// later one, so it stays unknown rather than guessed.
+/// The microcode revision for the grouping key. No event records the revision that was
+/// running when the error happened, and the revision running now may be a later one, so it
+/// stays unknown until [`Fingerprint::in_session`] fills it from the system snapshot of the
+/// Windows session the event happened in.
 const MICROCODE_UNKNOWN: &str = "microcode=unknown";
 
+/// The processor's signature for a grouping key whose evidence doesn't say it.
+const CPU_UNKNOWN: &str = "cpu=unknown";
+
 impl Fingerprint {
+    /// This fingerprint with the processor signature `cpu` and microcode revision `microcode`
+    /// of the Windows session the event happened in filled into the grouping key where it says
+    /// `unknown`. A signature the evidence itself gives is kept. The search string is unchanged,
+    /// since the microcode isn't what other people's reports of the failure share.
+    #[must_use]
+    pub fn in_session(&self, cpu: Option<&str>, microcode: Option<&str>) -> Self {
+        let parts: Vec<String> = self
+            .grouping_key
+            .split('|')
+            .map(|part| match (part, cpu, microcode) {
+                (CPU_UNKNOWN, Some(cpu), _) => format!("cpu={cpu}"),
+                (MICROCODE_UNKNOWN, _, Some(microcode)) => format!("microcode={microcode}"),
+                _ => part.to_owned(),
+            })
+            .collect();
+        Self {
+            search: self.search.clone(),
+            grouping_key: parts.join("|"),
+        }
+    }
+
     /// The fingerprint of `event`, which says `evidence`.
     pub(crate) fn of(event: &EventRecord, evidence: &Evidence) -> Self {
         let provider = short_provider(&event.provider);
@@ -184,7 +209,7 @@ impl Fingerprint {
         Self {
             search,
             grouping_key: format!(
-                "BSOD|code=0x{:x}|p1={}|cpu=unknown|{MICROCODE_UNKNOWN}",
+                "BSOD|code=0x{:x}|p1={}|{CPU_UNKNOWN}|{MICROCODE_UNKNOWN}",
                 bug_check.code,
                 parameter.map_or_else(|| "address".to_owned(), |first| format!("0x{first:x}"))
             ),
@@ -220,7 +245,7 @@ impl Fingerprint {
 
 /// The provider's name without the `Microsoft-Windows-` that every Windows provider has,
 /// such as `WHEA-Logger`, as Event Viewer's Source column and forum posts write it.
-fn short_provider(provider: &str) -> &str {
+pub(crate) fn short_provider(provider: &str) -> &str {
     provider
         .strip_prefix("Microsoft-Windows-")
         .unwrap_or(provider)

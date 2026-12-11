@@ -51,6 +51,7 @@ pub use decoded_event::{
 };
 pub use event_record::{EventField, EventMessage, EventRecord, EventXmlError};
 pub use fingerprint::Fingerprint;
+pub(crate) use fingerprint::short_provider;
 pub use guid::Guid;
 pub use json::{Json, JsonMember, JsonObject};
 pub use mca_error_code::McaErrorCode;

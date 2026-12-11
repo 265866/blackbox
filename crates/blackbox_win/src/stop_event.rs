@@ -140,7 +140,7 @@ impl StopEvent {
         self.event
     }
 
-    fn raw(&self) -> HANDLE {
+    pub(crate) fn raw(&self) -> HANDLE {
         self.event.as_raw_handle()
     }
 }

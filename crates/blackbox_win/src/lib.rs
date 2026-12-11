@@ -5,19 +5,23 @@
 //! timers ([`StopEvent::ticker`]), plus the service dispatcher and installer. Each unsafe item
 //! says why safe code can't do it, and each unsafe block why it holds.
 
+mod background_mode;
 mod console_stop;
 mod d3dkmt_source;
 mod data_dir;
 mod data_dir_error;
+mod database_file;
 mod delete_at_reboot;
 mod descriptor;
 mod elevation;
 mod event_log;
 mod event_reader;
+mod event_subscription;
 mod file_access;
 mod found;
 mod local_zone;
 mod log_file;
+mod machine_snapshot;
 mod message_file_error;
 mod nvme_source;
 mod nvml_source;
@@ -35,18 +39,22 @@ mod unreadable_event;
 mod wide;
 mod win_error;
 
+pub use background_mode::enter_background_mode;
 pub use console_stop::stop_on_console_events;
 pub use d3dkmt_source::D3dkmtSource;
 pub use data_dir::{prepare_protected_dir, program_data_dir, program_files_dir};
 pub use data_dir_error::DataDirError;
+pub use database_file::prepare_database_file;
 pub use delete_at_reboot::delete_at_reboot;
 pub use elevation::Elevation;
 pub use event_log::{register_event_source, report_to_event_log, unregister_event_source};
 pub use event_reader::read_events;
+pub use event_subscription::{EventSubscription, SubscribedEvent, SubscriptionWake};
 pub use file_access::FileAccess;
 pub use found::Found;
 pub use local_zone::LocalZone;
 pub use log_file::open_log_file;
+pub use machine_snapshot::{boot_time, take_system_snapshot};
 pub use message_file_error::MessageFileError;
 pub use nvme_source::NvmeSource;
 pub use nvml_source::{NvmlLane, NvmlSource};

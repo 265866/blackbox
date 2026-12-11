@@ -18,9 +18,11 @@ Requirements:
   driver, and a source that fails is retried, never fatal.
 - Run as a Windows service that starts with Windows, and in the foreground for testing.
 
-This version records driverless sources into a disk ring, and decodes on demand the crash
-evidence Windows writes to the System log. Event log subscriptions, the ETW buffer that lands
-in crash dumps, the driver-based sensors and the incident database come later.
+This version records driverless sources into a disk ring, captures the event log into an
+incident database as it runs, classifies how each Windows session ended, groups the failures
+Windows survived, and keeps a system snapshot per recorder session and the samples before each
+incident. Copies of crash dumps and Windows Error Reporting folders, the ETW buffer that lands in
+crash dumps, dump analysis and the driver-based sensors come later.
 
 ## Architecture
 
@@ -28,9 +30,9 @@ Three crates, each with one job:
 
 | Crate | Owns |
 | --- | --- |
-| `blackbox_core` | The data shapes, the sampling schedule, the recorder's threads, the ring format, its writer and its recovery reader, the `status` and `tail` reports, and the crash evidence decoders and fingerprints. It makes no Windows calls, so every part runs in tests against stand-ins. |
-| `blackbox_win` | Every Win32 and FFI call, and the only crate allowed unsafe code: the sensor sources, the ring file, the timers, Ctrl+C, elevation, the data directory's access rights, the service, the event log reader and Windows' message tables. It implements the traits `blackbox_core` defines. |
-| `blackbox` | The command line. It parses arguments and wires the two crates together. |
+| `blackbox_core` | The data shapes, the sampling schedule, the recorder's threads, the ring format, its writer and its recovery reader, the `status` and `tail` reports, the crash evidence decoders and fingerprints, and the incidents: the event kinds, the boot classifier, the grouping, the system snapshot and its comparison, the SMBIOS memory parser and the incident database. It makes no Windows calls, so every part runs in tests against stand-ins or a temporary database. |
+| `blackbox_win` | Every Win32 and FFI call, and the only crate allowed unsafe code: the sensor sources, the ring file, the timers, Ctrl+C, elevation, the data directory's access rights, the service, the event log reader and subscriptions, Windows' message tables, and the registry, firmware table and drive queries the system snapshot reads. It implements the traits `blackbox_core` defines. |
+| `blackbox` | The command line. It parses arguments, wires the two crates together, and runs the capture thread. |
 
 ### Data shapes
 
@@ -54,6 +56,10 @@ sampler (100 ms timer) ── copies the board into a sample ─> queue ─> wri
                                                                      commits to the ring,
                                                                      write-through
 ```
+
+A capture thread beside them reads the event log into the incident database, as
+[Capturing events](#capturing-events) says. It shares nothing with the threads above but the stop
+event.
 
 Every source runs on a worker thread of its own: the fast ones every 100 ms, NVML's slow
 channels every second and the NVMe health log every 10 seconds. A worker puts each value on the
@@ -164,15 +170,162 @@ The **grouping key** groups repeats of one failure on this machine. It holds the
 string's values, as `name=value` parts joined by `|`, and two more:
 
 - The processor's signature and microcode revision, which the search string doesn't need but
-  which tell repeats on one processor from a changed one. The microcode is `unknown` for now:
-  no event decoded so far records the revision that was running when the error happened, and
-  the revision running now may be a later one.
+  which tell repeats on one processor from a changed one. No event records the revision that
+  was running when the error happened, so `blackbox decode` leaves it `unknown`. The incident
+  database fills it, and a signature the event doesn't give, from the system snapshot of the
+  Windows session the event happened in, and leaves it `unknown` for a session the recorder
+  didn't run in, since the revision running now may be a later one.
 - For memory and PCI Express errors, where the error is: the node, card and module, or the
   device's segment, bus, device and function. They locate the part on this machine, so they
   stay out of the search string.
 
 `blackbox decode` lists each grouping key once at the end, with its count and its first and
 last time.
+
+### Capturing events
+
+The capture thread subscribes with `EvtSubscribe` to three channels, each with a filter of its
+own, so a channel the account can't read is left out with a warning and the others go on:
+
+| Channel | Providers and IDs |
+| --- | --- |
+| System | WHEA-Logger, every ID; Kernel-Power 41 and 86; `EventLog` 6006 and 6008; Kernel-General 12 and 13; Kernel-Boot 20; `BugCheck` 1001; volmgr 46, 161 and 162; Display 4101; every `nvlddmkm` event; disk 7, 51, 153 and 154; `stornvme`, `storahci` and `storport` 11 and 129; Ntfs 55, 98 and 140; Resource-Exhaustion-Detector 2004 |
+| Application | Application Error 1000; Application Hang 1002; Windows Error Reporting 1001 for `LiveKernelEvent` and `BlueScreen` reports |
+| Kernel Plug and Play Device Management | Its event 1011 (surprise removed as failing) |
+
+Kernel-Power 125 and 137 aren't captured: one says a thermal zone was found and the other that
+firmware changed memory types across sleep, and neither is a failure.
+
+Each subscription is a pull subscription with a bookmark. The thread reads up to 256 events at a
+time from each channel until it reports no more, stores each batch and the channel's new bookmark
+in one transaction, and waits on the subscriptions' signals and the stop event, waking at least
+once a minute. After a wake that read events it waits a second on the stop event alone, so a
+storm commits about once a second, and a stop still ends the wait at once. On the first
+start there is no bookmark, so it reads the whole log; after that it starts after the bookmark,
+so events logged while the recorder was stopped are read when it starts, and an event read twice
+after a crash is stored once, by its channel, record number and time.
+
+Each event is stored whole, as the XML `EvtRender` writes, with its kind, a one-line summary and
+its fingerprint: the generic decoders' for WHEA, `BugCheck` 1001 and Kernel-Power 41; the bug
+check's for a `BlueScreen` report, so it groups with them; the code Windows names in its own
+message table for a `LiveKernelEvent` report, such as `0x141 VIDEO_ENGINE_TIMEOUT_DETECTED`; the
+program, module, exception and offset for an application crash; and the provider and ID for the
+rest, with the message as the summary. Windows Error Reporting logs a queued report again each
+time it retries sending it (this machine's Application log holds 10,034 kernel report events for
+26 reports), so only the first event of each report ID is kept, and a repeat is skipped before
+its message is formatted. When the first event of a report has rolled out of the log, the oldest
+repeat left gives the report its time.
+
+The thread runs in background mode (`THREAD_MODE_BACKGROUND_BEGIN`), so Windows gives its
+processor time and disk writes the lowest priority, and it holds nothing the sampler or the
+writer waits for: a storm of events slows only the capture. The first start on this machine read
+about 14,000 events in 2 seconds, during which the sampler's interval stayed at or below
+100.7 ms and no sample was dropped. A storm that outruns the thread waits in the event log, and
+the bookmark makes sure it is read later. When the database refuses a write, the thread keeps
+the events, up to 100,000, and tries again at its next wake.
+
+### How a session ended
+
+When the recorder starts, and again whenever events arrive that tell how a session ended, the
+capture thread classifies every boot it hasn't settled. Each Kernel-General 12 event is a boot,
+at its `StartTime`. The events between the boot before and this one are the session that ended,
+and the events of this boot's first 30 minutes are what Windows said about it. A fixed decision
+tree over the ways Windows ends a session decides the class, in this order:
+
+1. Kernel-Power 86 in the boot's first 30 minutes, where Windows logs it after a critical
+   shutdown, or in the session that ended past its own first 30 minutes, since one there is
+   about the session before: a thermal shutdown, whether or not the shutdown was clean.
+2. No Kernel-Power 41, no 6008, and Kernel-Boot 20 doesn't say `LastShutdownGood` is false: if
+   Kernel-General 13 or 6006 came before the boot, or `LastShutdownGood` is true, Windows shut
+   down cleanly and there is no incident. If nothing says either way, the boot is left
+   unclassified, as for the oldest boot in a log that has lost the events before it.
+3. A bug check code from Kernel-Power 41 or `BugCheck` 1001: `0xE2` is a manual crash and
+   `0x1C8` a power button bug check; otherwise volmgr 161 or 46 means no dump, volmgr 162 or
+   `BugCheck` 1001 a dump, and none of them no dump. A `BlueScreen` report is no evidence: on
+   this machine Windows Error Reporting logs a queued report again every few hours and within a
+   minute of every boot, so once the original event is gone a re-log would give a new boot an
+   old crash's code. Kernel-Power 41 and `BugCheck` 1001 carry the code of a fresh crash.
+4. `PowerButtonTimestamp` or `LongPowerButtonPressDetected` in Kernel-Power 41: a held power
+   button, at the time Windows saw it.
+5. Anything else stopped with no word from Windows. The gap from the last sign of life to the
+   boot decides: 2 minutes or less is a hard reset or power loss, since a restart takes most of
+   a minute and a user who noticed a freeze takes longer. More than that, up to an hour, is
+   `silent then reset`: the machine went silent, then was reset, or lost power and was switched
+   back on minutes later, which Windows can't tell apart. Past an hour the machine may as well
+   have been off, so it is a hard reset or power loss again, with the gap in the reasons. When
+   Kernel-Power 41's `SleepInProgress` is set, the reasons and summary say the gap includes
+   time asleep.
+
+The last sign of life is the recorder's newest durable sample, when the recorder ran in that
+session and stopped without its marker; otherwise `EventLog` 6008's last-alive time, which
+Windows stamps once a minute, so the thresholds get a minute more. The gap is recorded either
+way. When the recorder's previous session stopped without its marker after the running Windows
+session started, Windows didn't restart, and the incident is `recorder stopped` instead: its
+process was killed or crashed.
+
+Every unexpected end is one incident, keyed by its boot, holding the events the tree read, so a
+blue screen's Kernel-Power 41, `BugCheck` 1001 and volmgr 162 are one incident, and the
+failures logged in the 10 minutes before the last sign of life. `BugCheck` 1001 comes once
+Windows has read the dump, which can be minutes after the boot, so a boot's verdict and incident
+are replaced as evidence arrives until the boot is 30 minutes old or the next boot has come.
+
+### Failures Windows survived
+
+A captured hardware error, live kernel report, display driver event, storage error or warning,
+application crash or hang, resource exhaustion or failing device is an incident of its own, with
+no restart. An event of the same class and grouping key less than 30 minutes after an open
+incident's last event counts in it, so a storm of one failure, such as the 1,318
+`nvlddmkm` 13 events of 2026-10-22 14:29 on this machine, is one incident with a count.
+
+### System snapshots
+
+The capture thread takes a snapshot when the recorder starts, without a driver or elevation:
+
+| Values | From |
+| --- | --- |
+| Processor name, vendor, signature and loaded microcode revision | `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0`: `ProcessorNameString`, `CPU Family Model Stepping` (or `Identifier`), `Update Revision` |
+| Firmware vendor, version and date, and the board | `HKLM\HARDWARE\DESCRIPTION\System\BIOS` |
+| Each memory module's maker, part number, size, rated and configured speed | SMBIOS type 17 structures from `GetSystemFirmwareTable('RSMB')`, by DMTF DSP0134 |
+| Each display adapter's and storage controller's name, driver version and date | The numbered subkeys of the display adapter, `SCSIAdapter` and `HDC` class keys, `{4d36e968-e325-11ce-bfc1-08002be10318}`, `{4d36e97b-e325-11ce-bfc1-08002be10318}` and `{4d36e96a-e325-11ce-bfc1-08002be10318}` |
+| Each internal drive's model and firmware revision, leaving out USB drives and file-backed virtual disks, which come and go and renumber the drives | `IOCTL_STORAGE_QUERY_PROPERTY` on each `\\.\PhysicalDriveN`, with no access rights |
+| The Windows build and version | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` |
+
+A snapshot is a set of dotted keys and values, such as `gpu.0000.driver`, so two snapshots
+compare without code that knows what each key means. An incident points at the snapshot of the
+Windows session it happened in, and `show` lists what changed since the incident before it that
+has one. Serial numbers aren't read. SMBIOS's rated speed is the module's JEDEC speed; an XMP
+profile, such as the 3600 in this machine's `F4-3600C18-32GVK`, isn't in SMBIOS.
+
+### The incident database
+
+`blackbox.db` is a SQLite database with these tables:
+
+| Table | Holds |
+| --- | --- |
+| `bookmarks` | Each channel's bookmark, as `EvtRender` writes it |
+| `events` | Each captured event: channel, record number, time, provider, ID, level, kind, report ID, summary, fingerprint and XML |
+| `snapshots`, `snapshot_items` | Each system snapshot: when, the boot it was taken in, and its keys and values |
+| `incidents` | Each incident: class, first and last time, count, summary, fingerprint, the reasons for its class, the boot and gap for an unexpected end, its snapshot, and whether its samples are still to be copied |
+| `incident_events` | Which events each incident holds |
+| `incident_samples` | The ring's frames of the 5 minutes before each incident, at 100 ms, and their channels: about 2.6 MB an incident with 70 channels. A program's crash or hang gets none, so the common incidents don't grow the database by gigabytes over a year. |
+| `boots` | Each boot classified, and whether its verdict is settled |
+
+`PRAGMA user_version` holds the schema version, 1. A writer creates the schema in a new
+database; a database at another version, as from a newer blackbox, is refused, never changed,
+and a reader refuses one the recorder hasn't created the schema in. Retention is a year: an incident goes with
+its events and samples a year after its last event, and an event no incident holds a year after
+it was logged. Samples are copied from the ring when an incident is found within the ring's
+reach: for the end of the previous session, from the ring as it was before the recorder started
+again; for a failure while recording, once the ring holds the incident's time. A day of 1-second
+averages is left for later.
+
+The database is a file in the data directory like the ring and the log, but SQLite opens its
+files by name, not through a checked handle. So before SQLite opens it, the database gets the
+same treatment as the ring and the log, and a journal file beside it, such as
+`blackbox.db-journal`, that a trusted owner doesn't own is replaced by an empty one, which SQLite
+reads as no journal; a journal planted before the directory was secured could otherwise be
+replayed into the database. Users can't add files to the protected directory, so nothing can be
+swapped in between the checks and SQLite's open. Readers open it read-only.
 
 ## Decisions
 
@@ -290,6 +443,16 @@ can't exhaust the stack. `--json` prints a few decoded values, which a small wri
 without a serialization framework; serde would need a derive macro, which trellis allows only
 after a rule change. The JSON writer prints 64-bit registers as hexadecimal text, since JSON
 readers lose digits of numbers past 2^53.
+
+### SQLite through rusqlite, built in
+
+The incident database needs transactions that survive a crash, indexes over times and keys,
+and readers in other processes while the service writes, which SQLite gives in one file.
+`rusqlite` with its `bundled` feature compiles SQLite into the program, so it runs on every
+Windows without a DLL to find, and it needs no derive macro. Its rollback journal, the default,
+lets an unelevated reader open the database read-only in a directory it can't write, which
+write-ahead logging's shared-memory file would not. Its MIT license and SQLite's public domain
+dedication are both accepted already.
 
 ### Stable channel ids
 

@@ -514,7 +514,7 @@ impl NamedBugCheck {
         }
     }
 
-    fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         let mut text = self.bug_check.to_string();
         if let Some(name) = &self.name {
             write_or_skip(&mut text, format_args!(" {name}"));

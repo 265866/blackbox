@@ -1,8 +1,9 @@
 # Use blackbox
 
 This page is for someone who has blackbox installed and wants to record, check the recorder,
-read what the hardware did before a crash, and decode what Windows recorded about it. It covers
-every command and where the files live. [Install](install.md) covers getting the program.
+find out how the machine went down, read what the hardware did before it, and decode what
+Windows recorded about it. It covers every command and where the files live.
+[Install](install.md) covers getting the program.
 
 The commands are for PowerShell or Command Prompt.
 
@@ -30,8 +31,8 @@ The commands are for PowerShell or Command Prompt.
    `Recorder:` says `recording`, and `Newest sample:` is less than a second old.
 
 To stop and remove the service, run `blackbox uninstall` from an elevated prompt. It also
-removes the copy in `%ProgramFiles%\blackbox` and the event log source. The ring and log stay in
-`%ProgramData%\blackbox` until you delete the directory.
+removes the copy in `%ProgramFiles%\blackbox` and the event log source. The ring, log and
+incident database stay in `%ProgramData%\blackbox` until you delete the directory.
 
 ## Record in the foreground
 
@@ -46,6 +47,76 @@ Add `--duration 60` to stop cleanly after 60 seconds of recording, counted once 
 are open. Set `BLACKBOX_DATA_DIR` instead of
 passing `--data-dir` to every command. Only one recorder can write a ring at a time; a second
 one fails with `another blackbox recorder is already writing`.
+
+`run` captures events the way the service does. An event log channel your account can't read is
+left out, with a warning that names it, and the other channels and the sampling go on. The
+System, Application and Kernel Plug and Play Device Management channels are readable without
+elevation.
+
+## Find out what went wrong
+
+The recorder reads the event log as it runs and keeps what matters in `blackbox.db`: how each
+Windows session ended, and the failures Windows survived. The first time it starts, it reads the
+whole log, so the history from before you installed it is there too.
+
+1. List the incidents of the last 60 days:
+
+   ```powershell
+   blackbox incidents --since 60
+   ```
+
+   Each incident prints its number, local time, class and how many events it counts, then a
+   summary and the text to search for:
+
+   ```text
+   #50   2026-10-29 21:30:43.773 UTC-07:00  bug check with dump  6 events
+         Bug check 0x1A (0x9696, 0xffffa500301857f0, 0x0, 0x0) MEMORY_MANAGEMENT
+         Search: BSOD 0x1A MEMORY_MANAGEMENT 0x9696
+   #55   2026-12-07 13:07:50.248 UTC-08:00  silent then reset  3 events
+         Went silent, then was reset or lost power and was switched back on: silent for 5 min 34 s before Windows started again, with no bug check or button press
+         Search: Kernel-Power 41 BugcheckCode 0
+   ```
+
+2. Show one in full:
+
+   ```powershell
+   blackbox show 55
+   ```
+
+   `show` prints why the incident got its class, line by line from the evidence; every related
+   event with what it means; the system snapshot of the Windows session it happened in and what
+   changed since the incident before; and the key channels for the last 60 seconds before it,
+   one row a second, from the 5 minutes of samples copied when it was found. A program's crash
+   or hang gets no samples.
+
+   An incident from before the recorder ran has no snapshot and no samples; the event log is all
+   there is for it.
+
+3. Search for the text after `Search:`, as with `decode`.
+
+`incidents` and `show` need no elevation: users can read `%ProgramData%\blackbox`.
+
+| Class | What it means |
+| --- | --- |
+| `bug check with dump` | A blue screen, and Windows wrote its crash dump. |
+| `bug check without dump` | A blue screen whose dump wasn't written (volmgr 161 or 46), or isn't recorded as written. |
+| `manual crash` | Bug check `0xE2`: someone pressed the crash key, usually during a freeze. |
+| `power button bug check` | Bug check `0x1C8`: Windows turned a held power button into a bug check. |
+| `thermal shutdown` | Windows shut down for a critical thermal event the firmware reported (Kernel-Power 86). |
+| `power button hold` | The power button was held until the machine turned off, and Windows saw it. |
+| `silent then reset` | Windows went silent more than 2 minutes, and less than an hour, before the next boot, with no bug check or button press. The machine hung and was reset, or lost power and was switched back on; Windows can't tell these apart. When Kernel-Power 41 says it was going to sleep or waking, the gap includes time asleep. |
+| `hard reset or power loss` | Windows stopped with no bug check or button press, within 2 minutes of the next boot, or more than an hour before it. A power cut, a reset button and a power supply or thermal trip look the same to Windows. |
+| `recorder stopped` | The recorder stopped without its clean-shutdown marker while Windows kept running: its process was killed or crashed. |
+| `hardware error` | A WHEA hardware error, such as a corrected machine check. |
+| `kernel live dump` | A kernel component failed and Windows recovered with a live kernel report, such as a GPU engine reset (`0x141`). |
+| `display driver error` | Display 4101, or an event from the NVIDIA driver. |
+| `storage error` | A disk, storage controller or NTFS error or warning. |
+| `app crash`, `app hang` | A program crashed, or hung and was closed. |
+| `resource exhaustion` | Windows ran low on virtual memory. |
+| `device failure` | A device was removed because it reported it was failing. |
+
+A storm of one failure is one incident: an event of the same class and grouping key less than
+30 minutes after the incident's last event counts in it.
 
 ## Read the ring after a crash
 
@@ -153,6 +224,8 @@ itself names it, and leaves the research to you.
 | `blackbox status` | Shows the ring, whether a recorder writes it, the newest sample, how the last session ended, and every source and channel. |
 | `blackbox tail [--seconds N] [--channel TEXT]... [--all] [--ages]` | Prints the samples of the last `N` seconds before the newest, 5 by default, one row each. |
 | `blackbox decode [--since DAYS] [--json]` | Decodes the WHEA errors, bug checks and unexpected restarts in the System log, oldest first, each with a search fingerprint. Without `--since` it reads the whole log. |
+| `blackbox incidents [--since DAYS]` | Lists the incidents the recorder found, oldest first: each one's time, class, count, summary and search fingerprint. Without `--since` it lists all of them. |
+| `blackbox show ID` | Prints one incident in full: why it got its class, its events, the system snapshot and what changed since the incident before, and the samples of the minute before it. |
 | `blackbox install` | Copies the program to `%ProgramFiles%\blackbox`, registers that copy as the service and starts it. Needs an elevated prompt. |
 | `blackbox uninstall` | Stops and removes the service and the copy, keeping the ring and log. Needs an elevated prompt. |
 | `blackbox service` | The service's entry point. The service control manager runs it; from a prompt it fails. |
@@ -166,9 +239,15 @@ on an error, which it prints after `error:`, and 2 on a usage mistake.
 | --- | --- |
 | `%ProgramData%\blackbox\ring.bin` | The ring: the newest 34 minutes or so of samples, in 32 MiB. |
 | `%ProgramData%\blackbox\blackbox.log` | The service's log, moved to `blackbox.log.old` once it passes 10 MiB. |
+| `%ProgramData%\blackbox\blackbox.db` | The incident database: the captured events, the incidents, a system snapshot per recorder session, and 5 minutes of samples before each incident. |
 
-`blackbox run` logs to the console instead. With `--data-dir`, the ring is `ring.bin` in that
-directory.
+`blackbox run` logs to the console instead. With `--data-dir`, the ring and the database are in
+that directory.
+
+The database keeps an incident, its events and its copied samples for a year after its last
+event, and the events no incident uses for a year. An incident with samples takes about 2.5 MiB,
+and one without a few kilobytes. The first start reads the whole event log, which on a
+machine whose logs are full takes a few seconds and a few megabytes.
 
 ## Sources
 
