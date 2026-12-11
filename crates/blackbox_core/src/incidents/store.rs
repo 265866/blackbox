@@ -45,7 +45,7 @@ const DETAIL_EVENTS: i64 = 50;
 /// the store has no Kernel-General 12 event for. Readings of one boot's time differ by
 /// milliseconds between recorder starts and by the clock corrections since the boot; boots are
 /// about a minute apart at the least.
-const BOOT_MATCH: Duration = Duration::from_secs(10);
+const BOOT_MATCH: Duration = Duration::from_secs(30);
 
 /// Version 1: the captured events and their bookmarks, the system snapshots, the incidents
 /// with their events and copied samples, and the boots already classified.

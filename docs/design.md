@@ -297,8 +297,9 @@ has one. A session runs from one boot's Kernel-General 12 `StartTime` to the nex
 snapshot belongs to the session its time taken falls in, since both are wall-clock readings. The
 boot time a snapshot reads, its time less the tick count, moves with each clock correction
 since the boot, more than ten seconds over two weeks on this machine, so it only marks a boot
-the store holds no Kernel-General 12 for. Serial numbers aren't read. SMBIOS's rated speed is the module's JEDEC speed; an XMP
-profile, such as the 3600 in this machine's `F4-3600C18-32GVK`, isn't in SMBIOS.
+the store holds no Kernel-General 12 for. Serial numbers aren't read. SMBIOS's rated speed is
+the module's JEDEC speed; an XMP profile, such as the 3600 in this machine's
+`F4-3600C18-32GVK`, isn't in SMBIOS.
 
 ### The incident database
 
