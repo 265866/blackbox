@@ -9,22 +9,30 @@ before a crash, freeze or sudden shutdown.
 blackbox is for people whose Windows PC crashes, freezes, reboots or loses power without a clear
 cause. It runs as a service that reads CPU power and clocks, GPU temperature, power and clocks,
 disk latency and NVMe health every 100 ms, and writes them to a 32 MiB ring on disk that
-survives a crash or a power cut. After the next boot, `blackbox status` says whether the
-recorder stopped cleanly, and `blackbox tail` shows the seconds before it stopped.
+survives a crash or a power cut. It also reads the event log as it runs, so after the next boot
+`blackbox incidents` says how the machine went down (a blue screen, a freeze, a held power
+button, a sudden reset) and `blackbox show` gives the evidence, what changed on the machine since
+the last incident, and the seconds of sensor data before it.
 
 Sensor monitors show the present, and a log written the usual way waits in the Windows file
 cache for a second or more, which a crash or power loss empties. blackbox writes each quarter
 second straight to the drive, and every block carries a checksum, so after a power loss it keeps
-everything up to the last whole write. It reads only sources that need no driver: no per-core temperatures, board
-voltages or fan headers yet. It reads the event log only when you run `blackbox decode`, and no
-crash dumps yet. It names what Windows recorded but doesn't say what caused it. It runs only on
-Windows on x86-64, stores data only on this machine, and sends nothing anywhere.
+everything up to the last whole write. It reads only sources that need no driver: no per-core
+temperatures, board voltages or fan headers yet. It doesn't read or keep crash dumps yet. It
+names what Windows recorded but doesn't say what caused it. It runs only on Windows on x86-64,
+stores data only on this machine, and sends nothing anywhere.
 
 - **Records in the background.** The `blackbox` service starts with Windows and records into
   `%ProgramData%\blackbox`, using about half a percent of one CPU core. See
   [Use blackbox](docs/usage.md#record-in-the-background).
 - **Survives crashes and power loss.** Samples are committed with write-through every 250 ms,
   and the ring keeps about the last 34 minutes. See [Design](docs/design.md#the-ring).
+- **Says how the machine went down.** `blackbox incidents` lists each unexpected end of Windows
+  as a bug check with or without its dump, a held power button, a thermal shutdown, a freeze
+  followed by a reset, or a sudden reset or power loss, decided from what Windows logged and the
+  gap since the recorder's last sample, and the failures Windows survived, such as corrected
+  hardware errors and GPU resets, each storm counted as one. See
+  [Use blackbox](docs/usage.md#find-out-what-went-wrong).
 - **Tells a clean stop from a crash.** `blackbox status` reports whether the recorder wrote its
   clean-shutdown marker, and when its last sample was taken.
 - **Shows what led up to it.** `blackbox tail` prints any channel as a table, and each value can
@@ -67,8 +75,8 @@ check a download.
    blackbox install
    ```
 
-   It creates `%ProgramData%\blackbox`, which holds the ring and the service's log, and starts
-   recording. There is nothing to configure.
+   It creates `%ProgramData%\blackbox`, which holds the ring, the incident database and the
+   service's log, and starts recording. There is nothing to configure.
 
 3. From any prompt, check that it records:
 
@@ -85,6 +93,12 @@ check a download.
    blackbox tail
    ```
 
+5. List what went wrong before, from the event log the service read when it started:
+
+   ```powershell
+   blackbox incidents --since 60
+   ```
+
 To try it without installing the service or elevating, record in the foreground into a
 directory of your own and stop with Ctrl+C:
 
@@ -98,7 +112,7 @@ To remove it, run `blackbox uninstall` from an elevated prompt, then delete
 ## Documentation
 
 - [Install](docs/install.md): each release's files, and installing one or building from source.
-- [Use blackbox](docs/usage.md): record, check the recorder, read the samples before a crash, and decode what Windows recorded.
+- [Use blackbox](docs/usage.md): record, check the recorder, find out how the machine went down, read the samples before it, and decode what Windows recorded.
 - [Verify a release](docs/verifying-releases.md): check that a download came from this repository.
 - [Design](docs/design.md): the goals, the architecture, and the decisions behind them.
 - [Stability](docs/stability.md): what a release can change, and what to read before you upgrade.
