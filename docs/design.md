@@ -411,7 +411,8 @@ the value it replaces, asks on the console unless `--yes`, writes the replaced v
 `doctor-undo.txt` before the first change, and reads each value back after setting it. A second
 `--fix` keeps the value the first one replaced, so `--undo` returns to what was there before
 either. `--undo` sets each value back, or removes one that wasn't set, then renames the record to
-`doctor-undo.undone.txt`. Microsoft says each of these values takes effect at the next restart.
+`doctor-undo.undone.txt`. It refuses a record that names any value but these, so it changes
+nothing `--fix` couldn't have. Microsoft says each of these values takes effect at the next restart.
 
 ### The crash archive
 
@@ -432,7 +433,9 @@ Reporting moves reports from its queue to its archive. Each pass:
 2. Skips a path read before with the same size and time, without opening it.
 3. Copies each other file of 512 MiB or less into a folder named for its report or the folder
    Windows keeps it in, hashing it with SHA-256 as it copies. The copy is written under a
-   `.partial` name, and a pass removes `.partial` files a crash left. A file whose hash the
+   `.partial` name, and a pass removes `.partial` files a crash left. A file whose size or time
+   changed since the scan, which Windows is still writing, loses its copy and waits for a later
+   pass. A file whose hash the
    archive holds already keeps only its path, and its partial copy is deleted; only new contents
    are renamed into place, taking the hash's first 8 digits before the extension when the name
    is taken. `MEMORY.DMP` and larger files are
@@ -452,14 +455,16 @@ given with `--data-dir`, it keeps the access its directory gives it.
 
 ### Dump analysis
 
-After each pass the archive thread runs the console debugger on each copied small dump and live
-kernel dump not analyzed yet, one at a time:
+After each pass the archive thread runs the console debugger on each copied `.dmp` not analyzed
+yet, one at a time: the small dumps, the live kernel dumps, and a dump a kernel report folder
+holds, which may be the only copy left:
 
 ```text
 cdb -z <dump> -y srv*<data dir>\symbols*https://msdl.microsoft.com/download/symbols -c "!analyze -v; lmv; q"
 ```
 
-The debugger runs in a child process created at below-normal priority with no window, and is
+The debugger runs in a child process created at below-normal priority with no window, in the
+symbol cache folder, so it reads no `ntsd.ini` from blackbox's current directory, and is
 killed after 5 minutes, or at once when the recorder stops. A run that is stopped or times out,
 or whose `FAILURE_BUCKET_ID` starts with `WRONG_SYMBOLS`, the debugger's mark of an analysis on
 the wrong symbols, as when the symbol server can't be reached, isn't saved, so the next pass runs
@@ -473,14 +478,17 @@ them needs elevation. Downloading symbols tells Microsoft's symbol server the na
 and build IDs of the modules in the dump, and nothing else blackbox does goes off the machine.
 
 The output is read generically: each `KEY: value` line of `!analyze -v` by its key, and the
-symbol after the last ` : ` of each `STACK_TEXT` frame, so no address goes in. It keeps
+symbol after the last ` : ` of each `STACK_TEXT` frame, so no address goes in; a line there
+without one, such as a warning about the unwind, is no frame. It keeps
 `BUGCHECK_CODE` and `BUGCHECK_P1` to `P4`, `EXCEPTION_CODE_STR`, `FAILURE_BUCKET_ID`,
 `MODULE_NAME`, `IMAGE_NAME`, `IMAGE_VERSION` (or `lmv`'s `File version` of the module when
 `!analyze` leaves it out), `PROCESS_NAME`, `SYMBOL_NAME` and the top 10 frames. An incident's
-search string and grouping key gain its first analyzed dump's failure bucket, then its module and
-version, each left out when it holds a run of 12 or more hexadecimal digits, which an x64
-address always has and a status code such as `80000003` doesn't. They are added when the
+search string gains its first analyzed dump's failure bucket, then its module and version, each
+left out when it holds a run of 12 or more hexadecimal digits, which an x64 address always has
+and a status code such as `80000003` doesn't. They are added when the
 incident is read, not stored, since a boot's incident is rewritten as late evidence arrives.
+The grouping key stays the stored one, which groups the incidents, and `show` prints the dump's
+parts on a line of their own, `From the dump:`, beside it.
 
 ### What needs administrator rights
 

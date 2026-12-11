@@ -192,12 +192,12 @@ fn prepare_dir(path: &Path, sddl: &str) -> Result<(), DataDirError> {
 const PROTECTED_DIR_SDDL: &str =
     "O:BAD:P(A;OICI;FA;;;S-1-5-18)(A;OICI;FA;;;S-1-5-32-544)(A;OICI;0x1200a9;;;S-1-5-32-545)";
 
-/// A protected directory's files: owned by the Administrators group, with the access list the
-/// directory passes on, and nothing else.
 /// A private directory's owner and access: as [`PROTECTED_DIR_SDDL`], without the read access
 /// for Users.
 const PRIVATE_DIR_SDDL: &str = "O:BAD:P(A;OICI;FA;;;S-1-5-18)(A;OICI;FA;;;S-1-5-32-544)";
 
+/// A protected directory's files: owned by the Administrators group, with the access list the
+/// directory passes on, and nothing else.
 pub(crate) const PROTECTED_FILE_SDDL: &str =
     "O:BAD:P(A;;FA;;;S-1-5-18)(A;;FA;;;S-1-5-32-544)(A;;0x1200a9;;;S-1-5-32-545)";
 

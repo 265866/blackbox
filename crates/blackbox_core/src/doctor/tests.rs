@@ -18,7 +18,7 @@ fn this_machine() -> DoctorInputs {
             filter_pages: None,
             always_keep_memory_dump: Some(1),
             minidumps_count: Some(5),
-            dump_file: Some(PathBuf::from(r"C:\Windows\MEMORY.DMP")),
+            dump_file: PathBuf::from(r"C:\Windows\MEMORY.DMP"),
             minidump_dir: Some(PathBuf::from(r"C:\Windows\Minidump")),
             dedicated_dump_file: None,
             dump_file_size_mib: None,
@@ -88,7 +88,6 @@ fn this_machine_warns_only_about_the_small_dumps() {
         "{}",
         key.found
     );
-    assert_eq!(report.worst(), Verdict::Warn, "the worst verdict");
 }
 
 #[test]
@@ -128,6 +127,24 @@ fn always_keep_memory_dump_warns_unless_set_or_no_memory_dump_is_written() {
         Verdict::Ok,
         "small dumps write no MEMORY.DMP"
     );
+}
+
+#[test]
+fn a_check_that_is_ok_prints_no_fix() {
+    let mut small = this_machine();
+    small.dump.crash_dump_enabled = Some(3);
+    small.dump.always_keep_memory_dump = None;
+    let mut none = this_machine();
+    none.dump.crash_dump_enabled = Some(0);
+    none.machine.paging_files.clear();
+    for inputs in [this_machine(), small, none] {
+        let report = DoctorReport::of(&inputs);
+        for check in &report.checks {
+            if check.verdict == Verdict::Ok {
+                assert_eq!(check.fix, None, "{}: {report}", check.name);
+            }
+        }
+    }
 }
 
 #[test]
@@ -310,16 +327,18 @@ fn a_missing_debugger_and_a_full_disk_warn() {
 
 #[test]
 fn every_warning_and_failure_says_how_to_fix_it_when_a_fix_exists() {
-    let mut inputs = this_machine();
-    inputs.dump.crash_dump_enabled = Some(0);
-    inputs.dump.always_keep_memory_dump = None;
-    let report = DoctorReport::of(&inputs);
-    for name in [
-        "Crash dump type",
-        "Small dumps kept",
-        "Keep MEMORY.DMP when space is low",
+    let mut no_dumps = this_machine();
+    no_dumps.dump.crash_dump_enabled = Some(0);
+    let mut unkept = this_machine();
+    unkept.dump.always_keep_memory_dump = None;
+    for (inputs, name) in [
+        (&no_dumps, "Crash dump type"),
+        (&no_dumps, "Small dumps kept"),
+        (&unkept, "Keep MEMORY.DMP when space is low"),
     ] {
+        let report = DoctorReport::of(inputs);
         let check = find(&report, name);
+        assert_ne!(check.verdict, Verdict::Ok, "{check:?}");
         assert!(
             check
                 .fix

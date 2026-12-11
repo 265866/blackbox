@@ -12,6 +12,7 @@ use rusqlite::{Connection, ffi};
 
 use crate::channel::{Channel, ChannelId, Prominence};
 use crate::decode::{EventMessage, EventRecord, NoMessages};
+use crate::dumps::{ArchiveKind, NewArchivedFile};
 use crate::incidents::{
     BootPass, CapturedEvent, Incident, IncidentClass, IncidentReport, Store, StoreAccess,
     StoreError, SystemSnapshot,
@@ -281,6 +282,101 @@ fn a_bug_check_with_its_dump_is_one_incident_of_its_events() {
         "{:?}",
         incident.reasons
     );
+}
+
+/// `BugCheck` 1001's `param2` names the `MEMORY.DMP` it read, which links whenever Windows wrote
+/// it; a small dump no event names links to the bug check whose next boot started at most 30
+/// minutes before Windows wrote it.
+#[test]
+fn a_bug_checks_dumps_link_by_param2_and_by_the_boot_they_follow() {
+    let dir = scratch("dump-links");
+    let mut store = open(&dir);
+    let fields = restart_fields(26, "0x9696", ZERO_RESTART, "false");
+    let bug_check = Fixture {
+        provider: "Microsoft-Windows-WER-SystemErrorReporting",
+        id: 1001,
+        level: 2,
+        time: "2026-12-01T12:00:20.0000000Z",
+        record: 104,
+        data: "<Data Name='param1'>0x0000001a (0x0000000000009696, 0xffffa500301857f0, \
+               0x0000000000000000, 0x0000000000000000)</Data>\
+               <Data Name='param2'>C:\\Windows\\MEMORY.DMP</Data>\
+               <Data Name='param3'>00000000-0000-0000-0000-000000000001</Data>",
+    };
+    Timeline {
+        before: &[],
+        after: &[restart(&fields), bug_check],
+    }
+    .store(&mut store);
+    store
+        .classify_boots(&pass(None, NOW))
+        .expect("the boots classify");
+    let incidents = store.incidents(None).expect("incidents list");
+    let [incident] = incidents.as_slice() else {
+        panic!("one incident for the crash: {incidents:?}");
+    };
+    let files = [
+        (
+            ArchiveKind::MemoryDump,
+            r"C:\Windows\MEMORY.DMP",
+            "2026-12-01T09:00:00Z",
+        ),
+        (
+            ArchiveKind::Minidump,
+            r"C:\Windows\Minidump\120126-1.dmp",
+            "2026-12-01T12:10:00Z",
+        ),
+        (
+            ArchiveKind::Minidump,
+            r"C:\Windows\Minidump\120126-2.dmp",
+            "2026-12-01T12:31:00Z",
+        ),
+        (
+            ArchiveKind::Minidump,
+            r"C:\Windows\Minidump\120126-0.dmp",
+            "2026-12-01T11:59:00Z",
+        ),
+        (
+            ArchiveKind::LiveKernelDump,
+            r"C:\Windows\LiveKernelReports\a.dmp",
+            "2026-12-01T12:10:00Z",
+        ),
+    ];
+    for (index, (kind, source, modified)) in files.into_iter().enumerate() {
+        store
+            .record_archived(
+                &NewArchivedFile {
+                    kind,
+                    source: source.to_owned(),
+                    stored: None,
+                    size: 10,
+                    modified: at(modified),
+                    hash: format!("{index:064}"),
+                    hashed_bytes: None,
+                    note: None,
+                },
+                at(NOW),
+            )
+            .expect("records");
+    }
+    store.link_archived_files().expect("links");
+    let linked: Vec<String> = store
+        .incident_files(incident.id)
+        .expect("reads")
+        .into_iter()
+        .map(|file| file.source)
+        .collect();
+    assert_eq!(
+        linked,
+        vec![
+            r"C:\Windows\Minidump\120126-1.dmp",
+            r"C:\Windows\MEMORY.DMP"
+        ],
+        "the small dump written 10 minutes after the boot, and MEMORY.DMP by param2; not one \
+         written 31 minutes after or before the boot, nor a live dump"
+    );
+    drop(store);
+    fs::remove_dir_all(&dir).expect("the test directory should be removable");
 }
 
 #[test]

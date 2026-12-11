@@ -50,12 +50,6 @@ const KEY_TO_SCAN: [u8; 134] = [
 /// keyboard, so the table holds 0 there.
 const SYSREQ_INDEX: u32 = 124;
 
-/// The index of Scroll Lock, the second key of the default combination.
-const SCROLL_LOCK_INDEX: u32 = 125;
-
-/// The modifier of the default combination: right Ctrl.
-const RIGHT_CTRL: u32 = 0x02;
-
 /// One bit of `Dump1Keys`.
 #[derive(Debug, Clone, Copy)]
 struct ModifierBit {
@@ -111,10 +105,10 @@ impl CrashKey {
     /// The default combination, right Ctrl + Scroll Lock.
     #[must_use]
     pub fn default_combination() -> Self {
-        Self::custom(RIGHT_CTRL, SCROLL_LOCK_INDEX).unwrap_or(Self {
+        Self {
             modifiers: vec!["right Ctrl"],
             key: "Scroll Lock",
-        })
+        }
     }
 
     /// The combination `Dump1Keys` = `modifiers` and `Dump2Key` = `index` name.
@@ -335,6 +329,11 @@ mod tests {
                 caveat: None,
             },
             "the default combination"
+        );
+        assert_eq!(
+            CrashKey::custom(0x02, 125),
+            Ok(CrashKey::default_combination()),
+            "right Ctrl and the scan table's Scroll Lock"
         );
     }
 

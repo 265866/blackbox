@@ -125,7 +125,11 @@ impl Display for ArchivedFileLine<'_> {
                 }
             }
             Some(AnalysisResult::Failed(reason)) => writeln!(f, "    Analysis failed: {reason}")?,
-            None if file.kind.is_analyzed() && file.stored.is_some() => {
+            None if file
+                .stored
+                .as_deref()
+                .is_some_and(|stored| stored.to_ascii_lowercase().ends_with(".dmp")) =>
+            {
                 writeln!(f, "    Analysis: not run yet")?;
             }
             None => {}

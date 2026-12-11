@@ -235,7 +235,7 @@ impl ArchiveScan {
 }
 
 /// When `metadata`'s file was last written, or the epoch when the file system doesn't say.
-fn modified(metadata: &Metadata) -> UtcMicros {
+pub(crate) fn modified(metadata: &Metadata) -> UtcMicros {
     let micros = metadata
         .modified()
         .ok()

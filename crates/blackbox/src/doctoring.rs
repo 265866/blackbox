@@ -42,16 +42,12 @@ pub(crate) fn doctor(
 fn inputs(data_dir: Option<PathBuf>) -> Result<DoctorInputs, Box<dyn Error>> {
     let dump = blackbox_win::dump_settings();
     let location = DataLocation::resolve(data_dir, DataUse::Read)?;
-    let dump_path = dump
-        .dump_file
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows\MEMORY.DMP"));
     let machine = MachineFacts {
         ram_bytes: blackbox_win::installed_memory(),
         kernel_bytes: blackbox_win::kernel_pool_bytes(),
         system_drive: blackbox_win::system_drive(),
         paging_files: blackbox_win::paging_files(),
-        dump_volume_free: blackbox_win::free_bytes(&dump_path),
+        dump_volume_free: blackbox_win::free_bytes(&dump.dump_file),
         service: blackbox_win::service_state(),
         recorder: recorder_state(&location.ring()),
         debugger: Debugger::find().map(|debugger| debugger.path().to_owned()),

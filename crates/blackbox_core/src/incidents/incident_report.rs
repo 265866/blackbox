@@ -1,7 +1,7 @@
 use std::fmt::{self, Display, Formatter};
 use std::time::Duration;
 
-use crate::dumps::ArchivedFileLine;
+use crate::dumps::{AnalysisResult, ArchivedFileLine, DumpAnalysis};
 use crate::incidents::incident::{Incident, IncidentDetail};
 use crate::incidents::incident_class::IncidentClass;
 use crate::incidents::span::Span;
@@ -63,6 +63,16 @@ impl Display for IncidentReport<'_> {
         self.when(f, incident)?;
         writeln!(f, "Search:       {}", incident.fingerprint.search)?;
         writeln!(f, "Grouping key: {}", incident.fingerprint.grouping_key)?;
+        let analysis = detail.files.iter().find_map(|file| match &file.analysis {
+            Some(AnalysisResult::Analyzed(analysis)) => Some(analysis),
+            Some(AnalysisResult::Failed(_)) | None => None,
+        });
+        if let Some(parts) = analysis
+            .map(DumpAnalysis::key_parts)
+            .filter(|parts| !parts.is_empty())
+        {
+            writeln!(f, "From the dump: {}", parts.join("|"))?;
+        }
         writeln!(f)?;
         writeln!(f, "Why this class:")?;
         for reason in &incident.reasons {

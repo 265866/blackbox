@@ -1,5 +1,7 @@
 use std::fmt::{self, Display, Formatter};
 
+use crate::doctor::dump_settings::CRASH_CONTROL_KEY;
+use crate::doctor::keyboard_driver::KeyboardDriver;
 use crate::doctor::registry_change::RegistryChange;
 
 /// The first line of the file `doctor --fix` keeps its previous values in.
@@ -40,7 +42,10 @@ impl UndoRecord {
     ///
     /// # Errors
     ///
-    /// Returns the first line that isn't the header or an entry.
+    /// Returns the first line that isn't the header or an entry for a value `doctor --fix` sets:
+    /// `CrashDumpEnabled`, `MinidumpsCount` or `AlwaysKeepMemoryDump` under `CrashControl`, or
+    /// `CrashOnCtrlScroll` under the USB or PS/2 keyboard driver's `Parameters`, so `--undo`
+    /// touches nothing else.
     pub fn parse(text: &str) -> Result<Self, UndoRecordError> {
         let mut entries = Vec::new();
         for (index, line) in text.lines().enumerate() {
@@ -61,6 +66,15 @@ impl UndoRecord {
             let [key, value, previous] = parts.as_slice() else {
                 return Err(error());
             };
+            let crash_control = *key == CRASH_CONTROL_KEY
+                && ["CrashDumpEnabled", "MinidumpsCount", "AlwaysKeepMemoryDump"].contains(value);
+            let crash_key = *value == "CrashOnCtrlScroll"
+                && [KeyboardDriver::Kbdhid, KeyboardDriver::I8042prt]
+                    .iter()
+                    .any(|driver| *key == driver.parameters_key());
+            if !crash_control && !crash_key {
+                return Err(error());
+            }
             let previous = match *previous {
                 "-" => None,
                 number => Some(number.parse().map_err(|_| error())?),
@@ -109,6 +123,7 @@ impl Display for UndoRecord {
 #[cfg(test)]
 mod tests {
     use super::UndoRecord;
+    use crate::doctor::dump_settings::CRASH_CONTROL_KEY;
     use crate::doctor::registry_change::RegistryChange;
 
     fn change(value: &str, previous: Option<u32>, new: u32) -> RegistryChange {
@@ -152,8 +167,39 @@ mod tests {
             "two fields"
         );
         assert!(
-            UndoRecord::parse("blackbox doctor undo 1\nkey\tvalue\tfive\n").is_err(),
+            UndoRecord::parse(&format!(
+                "blackbox doctor undo 1\n{CRASH_CONTROL_KEY}\tMinidumpsCount\tfive\n"
+            ))
+            .is_err(),
             "not a number"
         );
+    }
+
+    #[test]
+    fn only_values_fix_sets_are_accepted() {
+        let accepted = format!(
+            "blackbox doctor undo 1\n{CRASH_CONTROL_KEY}\tCrashDumpEnabled\t3\n\
+             SYSTEM\\CurrentControlSet\\Services\\i8042prt\\Parameters\tCrashOnCtrlScroll\t-\n"
+        );
+        assert_eq!(
+            UndoRecord::parse(&accepted)
+                .expect("both kinds")
+                .entries
+                .len(),
+            2,
+            "{accepted}"
+        );
+        for line in [
+            format!("{CRASH_CONTROL_KEY}\tDumpFile\t1"),
+            "SYSTEM\\CurrentControlSet\\Services\\hyperkbd\\Parameters\tCrashOnCtrlScroll\t1"
+                .to_owned(),
+            "SYSTEM\\CurrentControlSet\\Services\\kbdhid\\Parameters\tStart\t4".to_owned(),
+            "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\tCrashDumpEnabled\t1".to_owned(),
+        ] {
+            assert!(
+                UndoRecord::parse(&format!("blackbox doctor undo 1\n{line}\n")).is_err(),
+                "{line}"
+            );
+        }
     }
 }

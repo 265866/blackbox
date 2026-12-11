@@ -23,11 +23,13 @@ impl CopiedFile {
     ///
     /// # Errors
     ///
-    /// Returns the error of reading `source` or writing the copy; a partial copy is removed.
+    /// Returns the error of reading `source` or writing the copy; a partial copy is removed,
+    /// and `folder` is created only once `source` opens.
     pub fn copy(source: &Path, folder: &Path, name: &str) -> io::Result<Self> {
+        let reader = File::open(source)?;
         fs::create_dir_all(folder)?;
         let path = folder.join(format!("{name}.partial"));
-        match copy_into(source, &path) {
+        match copy_into(reader, &path) {
             Ok(Hashed { hash, bytes: size }) => Ok(Self { hash, size, path }),
             Err(error) => {
                 if let Err(removal) = fs::remove_file(&path)
@@ -82,10 +84,9 @@ pub struct Hashed {
     pub bytes: u64,
 }
 
-/// Copies `source` to a new file at `partial`, replacing a partial copy a crash left there,
+/// Copies `reader` to a new file at `partial`, replacing a partial copy a crash left there,
 /// and returns the contents' SHA-256 and length.
-fn copy_into(source: &Path, partial: &Path) -> io::Result<Hashed> {
-    let reader = File::open(source)?;
+fn copy_into(reader: File, partial: &Path) -> io::Result<Hashed> {
     if let Err(error) = fs::remove_file(partial)
         && error.kind() != io::ErrorKind::NotFound
     {

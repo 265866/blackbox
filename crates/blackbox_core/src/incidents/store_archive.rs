@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use rusqlite::{Connection, Row, params};
+use rusqlite::{Connection, Row, TransactionBehavior, params};
 
 use crate::decode::{EventMessage, EventRecord};
 use crate::dumps::{
@@ -124,7 +124,7 @@ impl Store {
         let action = "storing an archived file";
         let transaction = self
             .connection
-            .transaction()
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::sqlite(action))?;
         let known: Option<i64> = transaction
             .query_row(
@@ -190,7 +190,7 @@ impl Store {
         let action = "linking archived files to incidents";
         let transaction = self
             .connection
-            .transaction()
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::sqlite(action))?;
         let named = NamedPaths::load(&transaction).map_err(StoreError::sqlite(action))?;
         let sources: Vec<SourceRow> = {
@@ -286,7 +286,8 @@ impl Store {
             .map_err(StoreError::sqlite("recording an evicted copy"))
     }
 
-    /// The copied dumps the debugger hasn't analyzed, oldest first.
+    /// The copied dumps the debugger hasn't analyzed, oldest first: every copy named `.dmp`,
+    /// a dump an error report folder holds included, since it may be the only copy left.
     ///
     /// # Errors
     ///
@@ -297,8 +298,7 @@ impl Store {
         let mut statement = self
             .connection
             .prepare(
-                "SELECT id, stored_path FROM archived_files WHERE stored_path IS NOT NULL \
-                 AND kind IN ('minidump', 'live_kernel_dump') \
+                "SELECT id, stored_path FROM archived_files WHERE stored_path LIKE '%.dmp' \
                  AND id NOT IN (SELECT file_id FROM dump_analyses) ORDER BY modified_us, id",
             )
             .map_err(StoreError::sqlite(action))?;
@@ -369,9 +369,9 @@ impl Store {
             .map_err(StoreError::sqlite("reading an incident's archived files"))
     }
 
-    /// Adds to `incident`'s fingerprint what the debugger found in its first analyzed dump, a
+    /// Adds to `incident`'s search string what the debugger found in its first analyzed dump, a
     /// small dump before a live one: the failure bucket, module and version, where they hold
-    /// no address.
+    /// no address. The grouping key stays the stored one, which groups the incidents.
     pub(super) fn add_analysis_to(
         connection: &Connection,
         version: i64,
@@ -385,10 +385,6 @@ impl Store {
         if let Some(analysis) = analysis {
             for term in analysis.search_terms() {
                 incident.fingerprint.search = format!("{} {term}", incident.fingerprint.search);
-            }
-            for part in analysis.grouping_parts() {
-                incident.fingerprint.grouping_key =
-                    format!("{}|{part}", incident.fingerprint.grouping_key);
             }
         }
         Ok(())

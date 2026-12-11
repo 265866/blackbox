@@ -8,11 +8,11 @@ use std::{env, fs, process};
 
 use crate::decode::{EventMessage, EventRecord, NoMessages};
 use crate::dumps::{
-    AnalysisResult, ArchiveKind, ArchiveLimits, ArchivePass, ArchiveScan, ArchiveSource,
-    DumpAnalysis, HASHED_START,
+    AnalysisResult, ArchiveCandidate, ArchiveKind, ArchiveLimits, ArchivePass, ArchiveScan,
+    ArchiveSource, DumpAnalysis, HASHED_START,
 };
-use crate::incidents::{CapturedEvent, Store, StoreAccess};
-use crate::utc_micros::UtcMicros;
+use crate::incidents::{CapturedEvent, IncidentReport, Store, StoreAccess};
+use crate::utc_micros::{UtcMicros, UtcOffset};
 
 /// A fresh directory for one test, removed first if an earlier run left it.
 fn scratch(test: &str) -> PathBuf {
@@ -305,13 +305,22 @@ fn a_report_event_links_its_dump_and_report_folder_to_the_incident() {
         detail.incident.fingerprint.search
     );
     assert!(
-        detail
-            .incident
-            .fingerprint
-            .grouping_key
-            .ends_with("|module=nvlddmkm|image_version=32.0.15.6094"),
-        "{}",
+        !detail.incident.fingerprint.grouping_key.contains("module="),
+        "the grouping key is the stored one: {}",
         detail.incident.fingerprint.grouping_key
+    );
+    let shown = IncidentReport {
+        detail: &detail,
+        zone: &UtcOffset::UTC,
+    }
+    .to_string();
+    assert!(
+        shown.contains(&format!(
+            "Grouping key: {}\nFrom the dump: \
+             bucket=LKD_0x141_Tdr:6_IMAGE_nvlddmkm.sys|module=nvlddmkm|image_version=32.0.15.6094\n",
+            detail.incident.fingerprint.grouping_key
+        )),
+        "{shown}"
     );
     drop(store);
     fs::remove_dir_all(&root).expect("the test directory should be removable");
@@ -355,6 +364,107 @@ fn untrusted_report_folders_links_and_unreadable_folders_are_left_out() {
         2,
         "each report folder reported: {denied:?}"
     );
+    fs::remove_dir_all(&root).expect("the test directory should be removable");
+}
+
+#[test]
+fn a_file_that_changes_while_it_is_copied_waits_for_the_next_pass() {
+    let root = scratch("growing");
+    let dump = root.join(r"Minidump\120126-1-01.dmp");
+    write(&dump, b"the first half");
+    let scan = ArchiveScan::of(&sources(&root), &|_| Ok(true));
+    write(&dump, b"the first half and the rest");
+    let mut store = Store::open(&root.join("blackbox.db"), StoreAccess::Write).expect("opens");
+    let cut = ArchivePass::run(
+        &mut store,
+        &root.join("archive"),
+        &scan.candidates,
+        ArchiveLimits::default(),
+        now(),
+        &|| false,
+    )
+    .expect("the pass runs");
+    assert!(cut.copied.is_empty(), "{cut:?}");
+    assert_eq!(cut.failures.len(), 1, "{cut:?}");
+    assert!(
+        cut.failures[0]
+            .error
+            .contains("changed while it was copied"),
+        "{cut:?}"
+    );
+    let left: Vec<PathBuf> = fs::read_dir(root.join(r"archive\Minidump"))
+        .expect("the folder")
+        .map(|entry| entry.expect("an entry").path())
+        .collect();
+    assert!(left.is_empty(), "no copy stays: {left:?}");
+    let finished = pass(&mut store, &root, ArchiveLimits::default());
+    assert_eq!(finished.copied.len(), 1, "the finished file: {finished:?}");
+    assert_eq!(
+        fs::read(root.join(r"archive\Minidump\120126-1-01.dmp")).expect("the copy"),
+        b"the first half and the rest",
+        "all of it"
+    );
+    drop(store);
+    fs::remove_dir_all(&root).expect("the test directory should be removable");
+}
+
+#[test]
+fn an_unreadable_file_leaves_no_folder() {
+    let root = scratch("unreadable");
+    let scan = ArchiveScan {
+        candidates: vec![ArchiveCandidate {
+            kind: ArchiveKind::Minidump,
+            path: root.join(r"Minidump\gone.dmp"),
+            size: 4,
+            modified: now(),
+            folder: "Minidump".to_owned(),
+        }],
+        ..ArchiveScan::default()
+    };
+    let mut store = Store::open(&root.join("blackbox.db"), StoreAccess::Write).expect("opens");
+    let done = ArchivePass::run(
+        &mut store,
+        &root.join("archive"),
+        &scan.candidates,
+        ArchiveLimits::default(),
+        now(),
+        &|| false,
+    )
+    .expect("the pass runs");
+    assert_eq!(done.failures.len(), 1, "{done:?}");
+    assert!(
+        !root.join(r"archive\Minidump").exists(),
+        "no empty folder for a file that didn't open"
+    );
+    drop(store);
+    fs::remove_dir_all(&root).expect("the test directory should be removable");
+}
+
+#[test]
+fn a_dump_in_an_error_report_folder_is_analyzed_too() {
+    let root = scratch("report-dump");
+    write(
+        &root.join(r"ReportArchive\Kernel_1a_abc\memory.dmp"),
+        b"the only copy of a dump",
+    );
+    write(
+        &root.join(r"ReportArchive\Kernel_1a_abc\Report.wer"),
+        b"a report",
+    );
+    let mut store = Store::open(&root.join("blackbox.db"), StoreAccess::Write).expect("opens");
+    pass(&mut store, &root, ArchiveLimits::default());
+    let pending: Vec<String> = store
+        .pending_analyses()
+        .expect("lists")
+        .into_iter()
+        .map(|dump| dump.stored)
+        .collect();
+    assert_eq!(
+        pending,
+        vec![r"Kernel_1a_abc\memory.dmp"],
+        "the dump, not the report"
+    );
+    drop(store);
     fs::remove_dir_all(&root).expect("the test directory should be removable");
 }
 

@@ -1,12 +1,8 @@
 use std::fmt::{self, Display, Formatter};
 
 use crate::doctor::crash_key::CrashKeySetting;
-use crate::doctor::doctor_report::{DoctorInputs, RECOMMENDED_MINIDUMPS};
-use crate::doctor::dump_settings::{CRASH_CONTROL_KEY, DEFAULT_MINIDUMPS, DumpType};
+use crate::doctor::doctor_report::{DoctorInputs, DoctorReport};
 use crate::doctor::keyboard_driver::KeyboardDriver;
-
-/// The value Windows uses for an automatic memory dump, which `--fix` sets.
-const AUTOMATIC_DUMP: u32 = 7;
 
 /// One `DWORD` value `doctor --fix` sets under `HKEY_LOCAL_MACHINE`, with the value it replaces.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,44 +28,16 @@ pub enum CrashKeyFix {
 }
 
 impl RegistryChange {
-    /// The changes `doctor --fix` makes for what `inputs` found: automatic dumps when the dump
-    /// type writes no `MEMORY.DMP`, [`RECOMMENDED_MINIDUMPS`] small dumps when Windows keeps its
-    /// default 5 or fewer, `AlwaysKeepMemoryDump` 1, and with [`CrashKeyFix::EnableDefault`] the
+    /// The changes `doctor --fix` makes for what `inputs` found: the `CrashControl` change each
+    /// of [`DoctorReport::of`]'s checks carries, and with [`CrashKeyFix::EnableDefault`] the
     /// default crash key. Nothing else, and never a deletion.
     #[must_use]
     pub fn plan(inputs: &DoctorInputs, crash_key: CrashKeyFix) -> Vec<Self> {
-        let dump = &inputs.dump;
-        let mut changes = Vec::new();
-        let crash_control = |value: &str, previous: Option<u32>, new: u32| Self {
-            key: CRASH_CONTROL_KEY.to_owned(),
-            value: value.to_owned(),
-            previous,
-            new,
-        };
-        if matches!(
-            dump.dump_type(),
-            DumpType::None | DumpType::Small | DumpType::Unknown(_)
-        ) {
-            changes.push(crash_control(
-                "CrashDumpEnabled",
-                dump.crash_dump_enabled,
-                AUTOMATIC_DUMP,
-            ));
-        }
-        if dump.minidumps_kept() <= DEFAULT_MINIDUMPS {
-            changes.push(crash_control(
-                "MinidumpsCount",
-                dump.minidumps_count,
-                RECOMMENDED_MINIDUMPS,
-            ));
-        }
-        if dump.always_keep_memory_dump != Some(1) {
-            changes.push(crash_control(
-                "AlwaysKeepMemoryDump",
-                dump.always_keep_memory_dump,
-                1,
-            ));
-        }
+        let mut changes: Vec<Self> = DoctorReport::of(inputs)
+            .checks
+            .into_iter()
+            .filter_map(|check| check.change)
+            .collect();
         let configured = inputs
             .keyboards
             .iter()
@@ -180,13 +148,13 @@ mod tests {
             values(&changes),
             vec![
                 "CrashDumpEnabled Some(0) -> 7",
-                "MinidumpsCount None -> 50",
                 "AlwaysKeepMemoryDump None -> 1",
+                "MinidumpsCount None -> 50",
             ],
             "all three"
         );
         assert_eq!(
-            changes[1].to_string(),
+            changes[2].to_string(),
             r"HKLM\SYSTEM\CurrentControlSet\Control\CrashControl\MinidumpsCount: not set -> 50 (REG_DWORD)",
             "the printed change"
         );

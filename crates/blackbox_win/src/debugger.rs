@@ -1,5 +1,5 @@
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::{self, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -72,7 +72,8 @@ impl Debugger {
 
     /// Runs `cdb -z <dump> -y srv*<symbols>*<Microsoft's server> -c "!analyze -v; lmv; q"` in a
     /// child process at below-normal priority with no window, and returns what it printed. The
-    /// child is killed when it runs past `timeout` or `stop` says so.
+    /// child runs in `symbols`, so it reads no `ntsd.ini` or other file from blackbox's current
+    /// directory, and is killed when it runs past `timeout` or `stop` says so.
     ///
     /// # Errors
     ///
@@ -90,9 +91,12 @@ impl Debugger {
             path: self.path.display().to_string(),
             source,
         };
+        let dump = path::absolute(dump).map_err(run_error)?;
+        let symbols = path::absolute(symbols).map_err(run_error)?;
         let mut child = Command::new(&self.path)
+            .current_dir(&symbols)
             .arg("-z")
-            .arg(dump)
+            .arg(&dump)
             .arg("-y")
             .arg(format!("srv*{}*{SYMBOL_SERVER}", symbols.display()))
             .arg("-c")

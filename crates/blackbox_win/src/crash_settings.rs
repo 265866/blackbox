@@ -10,7 +10,8 @@ use crate::data_dir_error::DataDirError;
 use crate::win_error::WinError;
 use crate::{data_dir, registry};
 
-/// The crash dump settings under `CrashControl`, which any account can read.
+/// The crash dump settings under `CrashControl`, which any account can read, with `DumpFile`
+/// defaulting to `MEMORY.DMP` in the Windows folder `SystemRoot` names.
 #[must_use]
 pub fn dump_settings() -> DumpSettings {
     let dword = |value: &str| registry::dword(CRASH_CONTROL_KEY, value);
@@ -20,7 +21,7 @@ pub fn dump_settings() -> DumpSettings {
         filter_pages: dword("FilterPages"),
         always_keep_memory_dump: dword("AlwaysKeepMemoryDump"),
         minidumps_count: dword("MinidumpsCount"),
-        dump_file: path("DumpFile"),
+        dump_file: path("DumpFile").unwrap_or_else(|| windows_dir().join("MEMORY.DMP")),
         minidump_dir: path("MinidumpDir"),
         dedicated_dump_file: path("DedicatedDumpFile"),
         dump_file_size_mib: dword("DumpFileSize"),
@@ -81,8 +82,7 @@ const WINDOWS_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
 /// Returns an error when Windows can't say where `%ProgramData%` is.
 pub fn crash_evidence_sources() -> Result<Vec<ArchiveSource>, DataDirError> {
     let settings = dump_settings();
-    let windows = registry::string(WINDOWS_KEY, "SystemRoot")
-        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    let windows = windows_dir();
     let live = registry::string(
         &format!(r"{CRASH_CONTROL_KEY}\LiveKernelReports"),
         "LiveKernelReportsPath",
@@ -102,13 +102,14 @@ pub fn crash_evidence_sources() -> Result<Vec<ArchiveSource>, DataDirError> {
         source(ArchiveKind::LiveKernelDump, live),
         source(ArchiveKind::WerReport, reporting.join("ReportQueue")),
         source(ArchiveKind::WerReport, reporting.join("ReportArchive")),
-        source(
-            ArchiveKind::MemoryDump,
-            settings
-                .dump_file
-                .unwrap_or_else(|| windows.join("MEMORY.DMP")),
-        ),
+        source(ArchiveKind::MemoryDump, settings.dump_file),
     ])
+}
+
+/// The Windows folder, from `SystemRoot` under [`WINDOWS_KEY`].
+fn windows_dir() -> PathBuf {
+    registry::string(WINDOWS_KEY, "SystemRoot")
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
 }
 
 /// The current value of the `DWORD` `HKEY_LOCAL_MACHINE\{key}\{value}`, to check a change took.
@@ -122,11 +123,7 @@ mod tests {
     #[test]
     fn this_machines_dump_paths_are_expanded() {
         let settings = super::dump_settings();
-        let file = settings
-            .dump_file
-            .expect("every Windows sets DumpFile")
-            .display()
-            .to_string();
+        let file = settings.dump_file.display().to_string();
         assert!(!file.contains('%'), "the variables are expanded: {file}");
         assert!(
             file.to_ascii_uppercase().ends_with("MEMORY.DMP"),

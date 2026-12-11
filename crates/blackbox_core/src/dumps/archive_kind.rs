@@ -40,12 +40,6 @@ impl ArchiveKind {
         .into_iter()
         .find(|kind| kind.as_str() == text)
     }
-
-    /// Whether the debugger analyzes a copy of this kind: the small and live kernel dumps.
-    #[must_use]
-    pub fn is_analyzed(self) -> bool {
-        matches!(self, Self::Minidump | Self::LiveKernelDump)
-    }
 }
 
 impl Display for ArchiveKind {

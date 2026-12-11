@@ -66,8 +66,10 @@ impl DumpAnalysis {
         while let Some(line) = lines.next() {
             if line.trim_end() == "STACK_TEXT:" {
                 while let Some(frame) = lines.next_if(|frame| !frame.trim().is_empty()) {
-                    if analysis.stack.len() < TOP_FRAMES {
-                        analysis.stack.push(frame_symbol(frame));
+                    if analysis.stack.len() < TOP_FRAMES
+                        && let Some(symbol) = frame_symbol(frame)
+                    {
+                        analysis.stack.push(symbol);
                     }
                 }
                 continue;
@@ -123,19 +125,20 @@ impl DumpAnalysis {
     }
 
     /// The words this analysis adds to an incident's search string: the values of its
-    /// [`grouping_parts`](Self::grouping_parts).
+    /// [`key_parts`](Self::key_parts).
     #[must_use]
     pub fn search_terms(&self) -> Vec<String> {
-        self.grouping_parts()
+        self.key_parts()
             .iter()
             .filter_map(|part| part.split_once('=').map(|(_, value)| value.to_owned()))
             .collect()
     }
 
-    /// The `name=value` parts this analysis adds to an incident's grouping key: the failure
-    /// bucket, then the module and its version, each only when it holds no address.
+    /// The `name=value` parts that name the failure this analysis found, which `show` prints
+    /// beside the incident's grouping key: the failure bucket, then the module and its version,
+    /// each only when it holds no address.
     #[must_use]
-    pub fn grouping_parts(&self) -> Vec<String> {
+    pub fn key_parts(&self) -> Vec<String> {
         let stable = |value: Option<&String>| value.filter(|value| is_stable(value)).cloned();
         let mut parts = Vec::new();
         if let Some(bucket) = stable(self.failure_bucket.as_ref()) {
@@ -215,13 +218,12 @@ fn field(line: &str) -> Option<Field<'_>> {
 }
 
 /// The symbol of a `STACK_TEXT` frame, the text after its last ` : `, such as
-/// `nt!KeBugCheckEx` in `ffffd30b'6c1f7a08 fffff802'1a8a1b2e : <arguments> : nt!KeBugCheckEx`.
-fn frame_symbol(frame: &str) -> String {
+/// `nt!KeBugCheckEx` in `ffffd30b'6c1f7a08 fffff802'1a8a1b2e : <arguments> : nt!KeBugCheckEx`,
+/// or `None` for a line without one, such as a warning the debugger prints among the frames.
+fn frame_symbol(frame: &str) -> Option<String> {
     frame
         .rsplit_once(" : ")
-        .map_or(frame, |(_, symbol)| symbol)
-        .trim()
-        .to_owned()
+        .map(|(_, symbol)| symbol.trim().to_owned())
 }
 
 /// The `File version` of `module` in `lmv`'s output, whose entry starts with a line that names
@@ -385,18 +387,35 @@ mod tests {
             "search terms"
         );
         assert_eq!(
-            analysis.grouping_parts(),
+            analysis.key_parts(),
             vec![
                 "bucket=0x1a_9696_nt!MiDeletePteRun",
                 "module=nt",
                 "image_version=10.0.26100.7171"
             ],
-            "grouping parts"
+            "key parts"
         );
         let shown = analysis.to_string();
         assert!(
             shown.contains("Bug check:      0x1A (0x9696, 0xffffa500301857f0, 0x0, 0x0)"),
             "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_warning_among_the_frames_is_no_frame() {
+        let warned = USER_MODE.replacen(
+            "STACK_TEXT:  \n",
+            "STACK_TEXT:  \nWARNING: Stack unwind information not available. Following frames may be wrong.\n",
+            1,
+        );
+        assert_ne!(warned, USER_MODE, "the warning went in");
+        let analysis = DumpAnalysis::parse(&warned).expect("an analysis");
+        assert_eq!(analysis.stack.len(), 6, "{:?}", analysis.stack);
+        assert!(
+            analysis.stack[0].starts_with("KERNELBASE!"),
+            "the top frame: {}",
+            analysis.stack[0]
         );
     }
 

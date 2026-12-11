@@ -1,5 +1,7 @@
 use std::fmt::{self, Display, Formatter};
 
+use crate::doctor::registry_change::RegistryChange;
+
 /// One thing `doctor` checks, and what it found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorCheck {
@@ -13,6 +15,8 @@ pub struct DoctorCheck {
     pub meaning: String,
     /// The exact change that fixes it, when it isn't fine.
     pub fix: Option<String>,
+    /// The `CrashControl` value `doctor --fix` sets for it, when it sets one.
+    pub change: Option<RegistryChange>,
 }
 
 /// How a check came out.

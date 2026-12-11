@@ -17,8 +17,9 @@ pub struct DumpSettings {
     pub always_keep_memory_dump: Option<u32>,
     /// `MinidumpsCount`: how many small dumps Windows keeps.
     pub minidumps_count: Option<u32>,
-    /// `DumpFile`, with its environment variables expanded.
-    pub dump_file: Option<PathBuf>,
+    /// `DumpFile`, with its environment variables expanded, or Windows' default of
+    /// `MEMORY.DMP` in the Windows folder when it isn't set.
+    pub dump_file: PathBuf,
     /// `MinidumpDir`, with its environment variables expanded.
     pub minidump_dir: Option<PathBuf>,
     /// `DedicatedDumpFile`: a file that backs the dump in place of the page file.

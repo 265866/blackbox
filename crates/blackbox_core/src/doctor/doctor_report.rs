@@ -1,5 +1,4 @@
 use std::fmt::{self, Display, Formatter};
-use std::path::Path;
 use std::time::Duration;
 
 use crate::byte_size::ByteSize;
@@ -8,12 +7,16 @@ use crate::doctor::doctor_check::{DoctorCheck, Verdict};
 use crate::doctor::dump_settings::{CRASH_CONTROL_KEY, DEFAULT_MINIDUMPS, DumpSettings, DumpType};
 use crate::doctor::machine_facts::{MachineFacts, RecorderState, ServiceState};
 use crate::doctor::paging_file::{self, PagingFile, PagingFileSizing};
+use crate::doctor::registry_change::RegistryChange;
 use crate::incidents::Span;
 use crate::status_report::WriterPresence;
 
 /// The `MinidumpsCount` `doctor --fix` sets: ten times Windows' default of 5, about 50 MB of
 /// small dumps on a desktop.
 pub const RECOMMENDED_MINIDUMPS: u32 = 50;
+
+/// The value Windows uses for an automatic memory dump, which `--fix` sets.
+const AUTOMATIC_DUMP: u32 = 7;
 
 /// How old the recorder's newest sample may be while it records: it commits every 250 ms.
 const FRESH_SAMPLE: Duration = Duration::from_secs(5);
@@ -61,16 +64,6 @@ impl DoctorReport {
             ],
         }
     }
-
-    /// The worst verdict, which sets the exit status.
-    #[must_use]
-    pub fn worst(&self) -> Verdict {
-        self.checks
-            .iter()
-            .map(|check| check.verdict)
-            .max()
-            .unwrap_or(Verdict::Ok)
-    }
 }
 
 impl Display for DoctorReport {
@@ -99,6 +92,16 @@ fn reg_add(name: &str, data: u32) -> String {
     format!(r#"reg add "HKLM\{CRASH_CONTROL_KEY}" /v {name} /t REG_DWORD /d {data} /f"#)
 }
 
+/// The change that sets the `CrashControl` value `name` from `previous` to `new`.
+fn crash_control(name: &str, previous: Option<u32>, new: u32) -> RegistryChange {
+    RegistryChange {
+        key: CRASH_CONTROL_KEY.to_owned(),
+        value: name.to_owned(),
+        previous,
+        new,
+    }
+}
+
 fn check(
     name: &'static str,
     verdict: Verdict,
@@ -112,6 +115,7 @@ fn check(
         found,
         meaning: meaning.to_owned(),
         fix,
+        change: None,
     }
 }
 
@@ -123,10 +127,10 @@ fn dump_type(dump: &DumpSettings) -> DoctorCheck {
     };
     let fix = Some(format!(
         "`blackbox doctor --fix` sets automatic, or run `{}` elevated; takes effect after a restart",
-        reg_add("CrashDumpEnabled", 7)
+        reg_add("CrashDumpEnabled", AUTOMATIC_DUMP)
     ));
     let name = "Crash dump type";
-    match kind {
+    let report = match kind {
         DumpType::Automatic | DumpType::Kernel => check(
             name,
             Verdict::Ok,
@@ -166,7 +170,10 @@ fn dump_type(dump: &DumpSettings) -> DoctorCheck {
             "Microsoft documents 0, 1, 2, 3 and 7; what Windows does with this value is unknown.",
             fix,
         ),
-    }
+    };
+    let change = (report.verdict != Verdict::Ok)
+        .then(|| crash_control("CrashDumpEnabled", dump.crash_dump_enabled, AUTOMATIC_DUMP));
+    DoctorCheck { change, ..report }
 }
 
 fn always_keep(dump: &DumpSettings) -> DoctorCheck {
@@ -184,21 +191,27 @@ fn always_keep(dump: &DumpSettings) -> DoctorCheck {
         Some(value) => format!("no (AlwaysKeepMemoryDump {value})"),
         None => "no, since AlwaysKeepMemoryDump isn't set".to_owned(),
     };
-    check(
-        name,
-        if dump.dump_type().writes_memory_dump() {
-            Verdict::Warn
-        } else {
-            Verdict::Ok
-        },
-        found,
-        "Windows may delete MEMORY.DMP at the next boot when the disk is low on free space, \
-         before anything copies it.",
-        Some(format!(
-            "`blackbox doctor --fix`, or run `{}` elevated",
-            reg_add("AlwaysKeepMemoryDump", 1)
+    let writes = dump.dump_type().writes_memory_dump();
+    DoctorCheck {
+        change: Some(crash_control(
+            "AlwaysKeepMemoryDump",
+            dump.always_keep_memory_dump,
+            1,
         )),
-    )
+        ..check(
+            name,
+            if writes { Verdict::Warn } else { Verdict::Ok },
+            found,
+            "Windows may delete MEMORY.DMP at the next boot when the disk is low on free space, \
+             before anything copies it.",
+            writes.then(|| {
+                format!(
+                    "`blackbox doctor --fix`, or run `{}` elevated",
+                    reg_add("AlwaysKeepMemoryDump", 1)
+                )
+            }),
+        )
+    }
 }
 
 fn minidumps_count(dump: &DumpSettings) -> DoctorCheck {
@@ -218,19 +231,26 @@ fn minidumps_count(dump: &DumpSettings) -> DoctorCheck {
             None,
         );
     }
-    check(
-        name,
-        Verdict::Warn,
-        found,
-        &format!(
-            "Windows deletes the oldest small dump past {kept}, so a run of crashes erases the \
-             dumps of the first ones. {RECOMMENDED_MINIDUMPS} is recommended."
-        ),
-        Some(format!(
-            "`blackbox doctor --fix`, or run `{}` elevated",
-            reg_add("MinidumpsCount", RECOMMENDED_MINIDUMPS)
+    DoctorCheck {
+        change: Some(crash_control(
+            "MinidumpsCount",
+            dump.minidumps_count,
+            RECOMMENDED_MINIDUMPS,
         )),
-    )
+        ..check(
+            name,
+            Verdict::Warn,
+            found,
+            &format!(
+                "Windows deletes the oldest small dump past {kept}, so a run of crashes erases \
+                 the dumps of the first ones. {RECOMMENDED_MINIDUMPS} is recommended."
+            ),
+            Some(format!(
+                "`blackbox doctor --fix`, or run `{}` elevated",
+                reg_add("MinidumpsCount", RECOMMENDED_MINIDUMPS)
+            )),
+        )
+    }
 }
 
 fn page_file(dump: &DumpSettings, machine: &MachineFacts) -> DoctorCheck {
@@ -269,21 +289,20 @@ fn page_file(dump: &DumpSettings, machine: &MachineFacts) -> DoctorCheck {
                 others.join(", ")
             )
         };
+        let needed = kind != DumpType::None;
         return check(
             name,
-            if kind == DumpType::None {
-                Verdict::Ok
-            } else {
-                Verdict::Fail
-            },
+            if needed { Verdict::Fail } else { Verdict::Ok },
             found,
             "Windows writes a bug check's dump through a page file on the boot volume, or a \
              dedicated dump file, and writes none without one.",
-            Some(format!(
-                "System Properties > Advanced > Performance Settings > Advanced > Virtual memory: \
-                 give {} a system-managed page file, then restart",
-                machine.system_drive
-            )),
+            needed.then(|| {
+                format!(
+                    "System Properties > Advanced > Performance Settings > Advanced > Virtual \
+                     memory: give {} a system-managed page file, then restart",
+                    machine.system_drive
+                )
+            }),
         );
     };
     let size = file.size.map_or_else(
@@ -596,11 +615,7 @@ fn debugger(machine: &MachineFacts) -> DoctorCheck {
 
 fn free_space(dump: &DumpSettings, machine: &MachineFacts) -> DoctorCheck {
     let name = "Free space for MEMORY.DMP";
-    let path = dump
-        .dump_file
-        .as_deref()
-        .unwrap_or(Path::new(r"C:\Windows\MEMORY.DMP"));
-    let drive = paging_file::drive_of(&path.display().to_string());
+    let drive = paging_file::drive_of(&dump.dump_file.display().to_string());
     let Some(free) = machine.dump_volume_free else {
         return check(
             name,

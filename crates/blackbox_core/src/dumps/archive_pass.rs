@@ -2,7 +2,7 @@ use std::path::Path;
 use std::{fs, io};
 
 use crate::dumps::archive_kind::ArchiveKind;
-use crate::dumps::archive_scan::{ArchiveCandidate, ScanProblem};
+use crate::dumps::archive_scan::{self, ArchiveCandidate, ScanProblem};
 use crate::dumps::archived_file::{EvictedCopy, NewArchivedFile, Recorded};
 use crate::dumps::copied_file::{CopiedFile, Hashed};
 use crate::incidents::{Store, StoreError};
@@ -60,9 +60,10 @@ impl ArchivePass {
     /// Archives `candidates` into the folder `archive`, then links every archived file to its
     /// incidents and deletes the oldest copies past `limits.budget`. A file seen before with
     /// the same size and time is skipped without reading it, and a copy whose contents the
-    /// archive holds already is deleted before it takes a name. A copy goes in a folder named
-    /// for its report or the folder Windows keeps it in. Windows' files are only read, never
-    /// changed or deleted. `stop` is asked between files, so a stop ends the pass early.
+    /// archive holds already is deleted before it takes a name, and so is one of a file whose
+    /// size or time changed since the scan, which Windows is still writing. A copy goes in a
+    /// folder named for its report or the folder Windows keeps it in. Windows' files are only
+    /// read, never changed or deleted. `stop` is asked between files, so a stop ends the pass early.
     ///
     /// # Errors
     ///
@@ -142,6 +143,18 @@ impl ArchivePass {
             |name| safe_name(&name.to_string_lossy()),
         );
         let copied = CopiedFile::copy(&candidate.path, &archive.join(&folder), &name)?;
+        let now_on_disk = fs::symlink_metadata(&candidate.path);
+        let unchanged = copied.size == candidate.size
+            && now_on_disk.as_ref().is_ok_and(|metadata| {
+                metadata.len() == candidate.size
+                    && archive_scan::modified(metadata) == candidate.modified
+            });
+        if !unchanged {
+            remove_copy(&copied.path);
+            return Err(CopyError::Io(io::Error::other(
+                "it changed while it was copied, so a later pass takes it once Windows finishes it",
+            )));
+        }
         let stored = if store.knows_archived_hash(&copied.hash)? {
             remove_copy(&copied.path);
             None
