@@ -1,8 +1,8 @@
 use std::error::Error;
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
-use std::{env, fs, thread};
+use std::{env, fs, process, thread};
 
 use blackbox_win::Elevation;
 
@@ -82,9 +82,10 @@ pub(crate) fn uninstall() -> Result<(), Box<dyn Error>> {
         )?,
         Removal::AtRestart => writeln!(
             out,
-            "{} is running this command, so Windows deletes it and its directory when it next \
-             starts.",
-            dir.join(EXECUTABLE).display()
+            "{} is running this command, so it was renamed, and Windows deletes it when it next \
+             starts, and {} too if nothing else is in it by then.",
+            dir.join(EXECUTABLE).display(),
+            dir.display()
         )?,
         Removal::Absent => {}
     }
@@ -103,7 +104,8 @@ enum Removal {
     Removed,
     /// It deleted the executable and kept the directory, which holds other files.
     KeptDirectory,
-    /// The executable runs this command, so Windows deletes it when it next starts.
+    /// The executable runs this command, so it was renamed and Windows deletes it when it next
+    /// starts.
     AtRestart,
     /// Neither was there.
     Absent,
@@ -117,7 +119,8 @@ fn remove_installed(dir: &Path) -> Result<Removal, Box<dyn Error>> {
     }
     if installed.exists() {
         if is_same_file(&env::current_exe()?, &installed) {
-            blackbox_win::delete_at_reboot(&installed)?;
+            let aside = set_aside(&installed)?;
+            blackbox_win::delete_at_reboot(&aside)?;
             blackbox_win::delete_at_reboot(dir)?;
             return Ok(Removal::AtRestart);
         }
@@ -128,6 +131,17 @@ fn remove_installed(dir: &Path) -> Result<Removal, Box<dyn Error>> {
     }
     fs::remove_dir(dir).map_err(|error| format!("deleting {} failed: {error}", dir.display()))?;
     Ok(Removal::Removed)
+}
+
+/// Renames the running executable `installed` beside itself and returns the new name. Windows
+/// renames a running executable but won't delete it; once renamed, an `install` before the
+/// restart puts its copy at the old name, which the deletion at the restart doesn't touch, and
+/// that copy keeps the directory from being deleted too.
+fn set_aside(installed: &Path) -> Result<PathBuf, Box<dyn Error>> {
+    let aside = installed.with_file_name(format!("{EXECUTABLE}.{}.uninstalled", process::id()));
+    fs::rename(installed, &aside)
+        .map_err(|error| format!("renaming {} failed: {error}", installed.display()))?;
+    Ok(aside)
 }
 
 /// Deletes `path`, trying again for a few seconds while the stopped service's process still
@@ -172,6 +186,7 @@ fn require_elevation(command: &str) -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::process::{Command, Stdio};
     use std::{env, fs, process};
 
     use super::{EXECUTABLE, Removal};
@@ -236,5 +251,34 @@ mod tests {
             "only the copy is deleted"
         );
         fs::remove_dir_all(&parent).expect("the test directory should be removable");
+    }
+
+    #[test]
+    fn a_running_copy_set_aside_frees_its_name_for_a_new_install() {
+        let dir = scratch("aside");
+        let installed = dir.join(EXECUTABLE);
+        let system = env::var_os("SystemRoot").expect("SystemRoot is set");
+        fs::copy(PathBuf::from(system).join(r"System32\PING.EXE"), &installed)
+            .expect("a program to run as the installed copy");
+        let mut running = Command::new(&installed)
+            .args(["-n", "3", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("the copy runs");
+        assert!(
+            fs::remove_file(&installed).is_err(),
+            "Windows won't delete a running executable"
+        );
+        let aside = super::set_aside(&installed).expect("a running copy renames");
+        assert!(
+            aside.is_file(),
+            "the old copy is beside it: {}",
+            aside.display()
+        );
+        assert_eq!(aside.parent(), Some(dir.as_path()), "in the same directory");
+        assert!(!installed.exists(), "its name is free");
+        fs::write(&installed, "new").expect("a new install takes the name");
+        running.wait().expect("the copy exits");
+        fs::remove_dir_all(&dir).expect("the test directory should be removable");
     }
 }
