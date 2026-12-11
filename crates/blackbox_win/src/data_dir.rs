@@ -129,6 +129,32 @@ unsafe fn nul_terminated<'text>(text: *const u16) -> &'text [u16] {
 /// Returns an error when the directory above is owned by someone else, or the directory can't
 /// be created, is a link, is owned by someone else, or its access list can't be replaced.
 pub fn prepare_protected_dir(path: &Path) -> Result<(), DataDirError> {
+    prepare_dir(path, PROTECTED_DIR_SDDL)
+}
+
+/// Creates `path` for files only SYSTEM and administrators may read or change, such as the
+/// crash archive's copies of dumps, which hold kernel memory, under the same checks as
+/// [`prepare_protected_dir`], and replaces its access list with that one.
+///
+/// # Errors
+///
+/// Returns an error as [`prepare_protected_dir`] does.
+pub fn prepare_private_dir(path: &Path) -> Result<(), DataDirError> {
+    prepare_dir(path, PRIVATE_DIR_SDDL)
+}
+
+/// Whether SYSTEM, `TrustedInstaller` or the Administrators group owns `path`, whose owner only
+/// an administrator can have set.
+///
+/// # Errors
+///
+/// Returns an error when the owner can't be read, such as without the right to read its
+/// security descriptor.
+pub fn has_trusted_owner(path: &Path) -> Result<bool, DataDirError> {
+    Ok(is_trusted_owner(&owner_sid(path)?))
+}
+
+fn prepare_dir(path: &Path, sddl: &str) -> Result<(), DataDirError> {
     use std::os::windows::fs::MetadataExt as _;
 
     let parent = path.parent().ok_or_else(|| DataDirError::NotADirectory {
@@ -139,7 +165,7 @@ pub fn prepare_protected_dir(path: &Path) -> Result<(), DataDirError> {
             path: parent.to_owned(),
         });
     }
-    create_protected(path)?;
+    create_protected(path, sddl)?;
     let metadata = fs::symlink_metadata(path).map_err(|source| DataDirError::Io {
         path: path.to_owned(),
         source,
@@ -154,7 +180,7 @@ pub fn prepare_protected_dir(path: &Path) -> Result<(), DataDirError> {
             path: path.to_owned(),
         });
     }
-    apply_protected(path)
+    apply_protected(path, sddl)
 }
 
 /// The protected directories' owner and access: owned by the Administrators group, with full
@@ -168,6 +194,10 @@ const PROTECTED_DIR_SDDL: &str =
 
 /// A protected directory's files: owned by the Administrators group, with the access list the
 /// directory passes on, and nothing else.
+/// A private directory's owner and access: as [`PROTECTED_DIR_SDDL`], without the read access
+/// for Users.
+const PRIVATE_DIR_SDDL: &str = "O:BAD:P(A;OICI;FA;;;S-1-5-18)(A;OICI;FA;;;S-1-5-32-544)";
+
 pub(crate) const PROTECTED_FILE_SDDL: &str =
     "O:BAD:P(A;;FA;;;S-1-5-18)(A;;FA;;;S-1-5-32-544)(A;;0x1200a9;;;S-1-5-32-545)";
 
@@ -553,8 +583,8 @@ fn reset_dacl(file: &File) -> Result<(), DataDirError> {
 
 /// Creates `path`, with no other user able to write to it.
 #[expect(unsafe_code, reason = "CreateDirectoryW is a Win32 call")]
-fn create_protected(path: &Path) -> Result<(), DataDirError> {
-    let descriptor = Descriptor::try_new(PROTECTED_DIR_SDDL).map_err(DataDirError::Win)?;
+fn create_protected(path: &Path, sddl: &str) -> Result<(), DataDirError> {
+    let descriptor = Descriptor::try_new(sddl).map_err(DataDirError::Win)?;
     let attributes = descriptor.attributes();
     let wide_path = wide::wide(path.as_os_str());
     // SAFETY: The path is NUL-terminated and the attributes point at a valid descriptor.
@@ -569,8 +599,8 @@ fn create_protected(path: &Path) -> Result<(), DataDirError> {
 /// Replaces the access list of `path` with the protected one, which nothing above it adds to.
 /// Windows passes it on to everything in the directory.
 #[expect(unsafe_code, reason = "SetNamedSecurityInfoW is a Win32 call")]
-fn apply_protected(path: &Path) -> Result<(), DataDirError> {
-    let descriptor = Descriptor::try_new(PROTECTED_DIR_SDDL).map_err(DataDirError::Win)?;
+fn apply_protected(path: &Path, sddl: &str) -> Result<(), DataDirError> {
+    let descriptor = Descriptor::try_new(sddl).map_err(DataDirError::Win)?;
     let dacl = descriptor.dacl().map_err(DataDirError::Win)?;
     let wide_path = wide::wide(path.as_os_str());
     // SAFETY: The path is NUL-terminated and `dacl` points into `descriptor`, which outlives
@@ -946,7 +976,7 @@ mod tests {
     #[test]
     fn the_protected_directory_is_created_owned_by_administrators_or_refused() {
         let dir = scratch("protected");
-        let created = super::create_protected(&dir);
+        let created = super::create_protected(&dir, super::PROTECTED_DIR_SDDL);
         match Elevation::current().expect("the token is readable") {
             Elevation::Elevated => {
                 created.expect("the descriptor parses and the directory is made");
@@ -955,7 +985,8 @@ mod tests {
                     "S-1-5-32-544",
                     "the Administrators group owns it, whatever the default owner"
                 );
-                super::create_protected(&dir).expect("an existing directory is fine");
+                super::create_protected(&dir, super::PROTECTED_DIR_SDDL)
+                    .expect("an existing directory is fine");
                 fs::remove_dir(&dir).expect("the test directory should be removable");
             }
             Elevation::Limited => {
@@ -979,7 +1010,8 @@ mod tests {
             !dacl_sddl(&dir).starts_with("D:P"),
             "it starts out inheriting its parent's access"
         );
-        super::apply_protected(&dir).expect("the owner may replace the access list");
+        super::apply_protected(&dir, super::PROTECTED_DIR_SDDL)
+            .expect("the owner may replace the access list");
         let protected = Descriptor::try_new(super::PROTECTED_DIR_SDDL).expect("the SDDL parses");
         let expected = descriptor_sddl(protected.attributes().lpSecurityDescriptor)
             .replacen("D:P", "D:PAI", 1);

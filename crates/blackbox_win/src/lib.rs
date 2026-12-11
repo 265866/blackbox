@@ -9,10 +9,12 @@
 mod adl_source;
 mod background_mode;
 mod console_stop;
+mod crash_settings;
 mod d3dkmt_source;
 mod data_dir;
 mod data_dir_error;
 mod database_file;
+mod debugger;
 mod delete_at_reboot;
 mod descriptor;
 mod elevation;
@@ -35,11 +37,13 @@ mod opened_file;
 mod opened_source;
 mod opened_sources;
 mod pdh_source;
+mod registry;
 mod ring_file;
 mod service;
 mod service_exit;
 mod stop_event;
 mod system_messages;
+mod system_resources;
 mod unreadable_event;
 mod wide;
 mod win_error;
@@ -47,10 +51,18 @@ mod win_error;
 pub use adl_source::AdlSource;
 pub use background_mode::enter_background_mode;
 pub use console_stop::stop_on_console_events;
+pub use crash_settings::{
+    apply_registry_change, crash_evidence_sources, dump_settings, keyboard_crash_settings,
+    registry_dword, restore_registry_value,
+};
 pub use d3dkmt_source::D3dkmtSource;
-pub use data_dir::{prepare_protected_dir, program_data_dir, program_files_dir};
+pub use data_dir::{
+    has_trusted_owner, prepare_private_dir, prepare_protected_dir, program_data_dir,
+    program_files_dir,
+};
 pub use data_dir_error::DataDirError;
 pub use database_file::prepare_database_file;
+pub use debugger::{Debugger, DebuggerError};
 pub use delete_at_reboot::delete_at_reboot;
 pub use elevation::Elevation;
 pub use event_log::{register_event_source, report_to_event_log, unregister_event_source};
@@ -70,9 +82,12 @@ pub use opened_source::OpenedSource;
 pub use opened_sources::OpenedSources;
 pub use pdh_source::PdhSource;
 pub use ring_file::{RingFile, RingFileError};
-pub use service::{SERVICE_NAME, install_service, run_service, uninstall_service};
+pub use service::{SERVICE_NAME, install_service, run_service, service_state, uninstall_service};
 pub use service_exit::ServiceExit;
 pub use stop_event::{PeriodicTimer, StopEvent};
 pub use system_messages::SystemMessages;
+pub use system_resources::{
+    free_bytes, installed_memory, kernel_pool_bytes, paging_files, system_drive,
+};
 pub use unreadable_event::UnreadableEvent;
 pub use win_error::WinError;
