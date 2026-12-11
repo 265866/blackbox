@@ -14,8 +14,9 @@ Requirements:
 - Record every 100 ms, always, at a cost well under 1% of one CPU core.
 - Keep the newest samples through a process kill, a bug check, a hard freeze and a sudden power
   loss, losing at most the last 250 ms that a power loss interrupts.
-- Never make the machine less stable. The recorder reads only sources that need no third-party
-  driver, and a source that fails is retried, never fatal.
+- Never make the machine less stable. The recorder reads driverless sources, plus CPU registers
+  through the PawnIO driver only when the user has installed it, from a process of its own. A
+  source that fails is retried, never fatal.
 - Run as a Windows service that starts with Windows, and in the foreground for testing.
 
 This version records driverless sources into a disk ring, captures the event log into an
@@ -23,7 +24,9 @@ incident database as it runs, classifies how each Windows session ended, groups 
 Windows survived, and keeps a system snapshot per recorder session and the samples before each
 incident. It checks whether a crash will leave a dump (`doctor`), copies the dumps and kernel error
 reports Windows keeps into an archive of its own, and runs the debugger's analysis on each dump.
-The ETW buffer that lands in crash dumps and the driver-based sensors come later.
+With the PawnIO driver installed it also records CPU temperatures, Intel limit reasons and core
+voltages. The ETW buffer that lands in crash dumps and the motherboard sensor chip through PawnIO
+come later.
 
 ## Architecture
 
@@ -31,8 +34,8 @@ Three crates, each with one job:
 
 | Crate | Owns |
 | --- | --- |
-| `blackbox_core` | The data shapes, the sampling schedule, the recorder's threads, the ring format, its writer and its recovery reader, the `status` and `tail` reports, the crash evidence decoders and fingerprints, and the incidents: the event kinds, the boot classifier, the grouping, the system snapshot and its comparison, the SMBIOS memory parser and the incident database; `doctor`'s checks and the registry changes it plans; the crash archive's scan, copies, deduplication and budget; and the reading of the debugger's `!analyze -v`. It makes no Windows calls, so every part runs in tests against stand-ins, a temporary database or temporary folders. |
-| `blackbox_win` | Every Win32 and FFI call, and the only crate allowed unsafe code: the sensor sources, the ring file, the timers, Ctrl+C, elevation, the data directory's access rights, the service, the event log reader and subscriptions, Windows' message tables, and the registry, firmware table and drive queries the system snapshot reads, the dump and crash key settings `doctor` reads and writes, the service's state, finding and running the debugger, and the archive folder's access list and the owner checks of what it copies. It implements the traits `blackbox_core` defines. |
+| `blackbox_core` | The data shapes, the sampling schedule, the recorder's threads, the ring format, its writer and its recovery reader, the `status` and `tail` reports, the settings file, the CPU register decoders and the PawnIO worker's read plan and line protocol, the crash evidence decoders and fingerprints, and the incidents: the event kinds, the boot classifier, the grouping, the system snapshot and its comparison, the SMBIOS memory parser and the incident database; `doctor`'s checks and the registry changes it plans; the crash archive's scan, copies, deduplication and budget; and the reading of the debugger's `!analyze -v`. It makes no Windows calls, so every part runs in tests against stand-ins, a temporary database or temporary folders. |
+| `blackbox_win` | Every Win32 and FFI call, and the only crate allowed unsafe code: the sensor sources, the PawnIO client and its worker process, the ring file, the timers, Ctrl+C, elevation, the data directory's access rights, the service, the event log reader and subscriptions, Windows' message tables, and the registry, firmware table and drive queries the system snapshot reads, the dump and crash key settings `doctor` reads and writes, the service's state, finding and running the debugger, and the archive folder's access list and the owner checks of what it copies. It implements the traits `blackbox_core` defines. |
 | `blackbox` | The command line. It parses arguments, wires the two crates together, and runs the capture and archive threads. |
 
 ### Data shapes
@@ -90,6 +93,8 @@ the process. The service reports the stop as pending with a 5-second wait hint m
 | `igcl` | 100 ms or 1 s | Per Intel GPU: GPU and memory temperatures, power, graphics and memory clocks, utilization, fan, and on a discrete card video memory in use | `ControlLib.dll` loaded from System32 only; `ctlPowerTelemetryGet` and `ctlMemoryGetState`. Unverified on Intel hardware |
 | `d3dkmt` | 100 ms | Per adapter: temperature, power as a share of its limit, fan speed, memory clock | Vendor-neutral; the summary GPU temperature when NVML is absent |
 | `nvme` | 10 s | Per NVMe drive: composite and sensor temperatures, spare, wear, unsafe shutdowns, media errors | Health log page 02h through `IOCTL_STORAGE_QUERY_PROPERTY`, with no access rights |
+| `pawnio` | 100 ms or 1 s | Intel: package temperature, the status bits of `MSR_PERF_LIMIT_REASONS` and `MSR_RING_PERF_LIMIT_REASONS`. AMD Zen: Tctl, Tdie where it differs, each CCD's temperature | Through the PawnIO driver, in the worker process [CPU registers through PawnIO](#cpu-registers-through-pawnio) describes. Unverified on real hardware |
+| `pawnio-cores` | 1 s | Intel: each core's temperature and requested voltage | As `pawnio`, each read on its own core |
 
 #### AMD and Intel GPUs
 
@@ -123,6 +128,88 @@ The readings are unverified on real hardware: the machine this was built on has 
 GPU, and Windows lists no Intel display device there, so the processor's integrated GPU is
 off. What is verified there is that both sources report absent with the reason and change
 nothing else.
+
+### CPU registers through PawnIO
+
+Per-core temperatures, Intel's limit reasons and AMD's die temperatures are processor registers
+that only kernel code can read. [PawnIO](https://pawnio.eu) is a signed driver that runs small
+signed modules, each of which allows a fixed list of reads; the user installs it, and that is
+their choice to have these readings. blackbox never installs a driver.
+
+**The worker process.** The recorder only opens the PawnIO device to see that it is there. When it
+opens, it starts `blackbox pawnio-worker`, its own executable, with pipes on its standard input and
+output, in a job object that Windows ends with the recorder however the recorder ends. The worker
+loads a module, probes which registers answer, and lists its channels; the recorder builds the
+`pawnio` and `pawnio-cores` sources from that list before the ring opens, so the catalog holds them.
+Each read of a source is a line on the worker's input, `read fast` or `read slow`, and a line back
+with a value per channel, in plain text:
+
+```text
+blackbox-pawnio 1
+channel fast celsius summary cpu.package.temperature
+channel slow volts detail cpu.0.vid
+ready PawnIO 2.2.0, IntelMSR from PawnIO.Modules 0.2.12, ...
+values fast 43
+values slow 1.199951171875
+```
+
+A worker that hasn't answered after 2 seconds is killed; until then its channels keep their last
+values and age, as any stuck source's do. The source then fails, and the recorder's backoff
+decides when the next read starts a new worker, which must list the same channels. A driver call
+that never returns can keep a killed process from ending, so while one is still there no new
+worker starts, rather than piling up a stuck process per retry. A worker that doesn't answer its
+handshake within 10 seconds is killed the same way.
+
+**Modules.** blackbox carries `IntelMSR.bin` and `AMDFamily17.bin` from PawnIO.Modules 0.2.12, the
+signed release files unmodified, inside the executable with `include_bytes!`. The service runs a
+copy in `%ProgramFiles%\blackbox` that only administrators can change, so the module it loads
+changes only with the program; module files beside the executable would need the same protection
+and their own checks, and the driver checks each module's signature anyway. 0.2.12 is the first
+release whose `IntelMSR` allows reading 0x64F and 0x6B1. The modules are under the LGPL 2.1 or
+later; the release's `THIRD-PARTY-LICENSES.html` holds the license and where their source is. The
+driver is under the GPL with an exception for programs that use it only through its device I/O
+controls, as blackbox does: `IOCTL_PIO_LOAD_BINARY`, `IOCTL_PIO_EXECUTE_FN` and
+`IOCTL_PIO_VERSION`, from the driver's `pawnio_um.h`, with the call layout of its `PawnIOLib`.
+
+**Read only.** The worker calls `ioctl_read_msr` and `ioctl_read_smn` and nothing else; both
+modules also have `ioctl_write_msr`, which no code path names. Neither read takes a processor, so
+a per-core read moves the worker's thread onto that core with `SetThreadGroupAffinity` and back,
+as LibreHardwareMonitor does. An SMN read writes the address to the root complex's index register
+before it reads the data register, so a read is made while holding `Global\Access_PCI`, the mutex
+LibreHardwareMonitor takes for the same registers, waiting at most 10 ms; when another program
+holds it longer, the read is skipped and the last values repeat and age.
+
+**What is read.**
+
+| Processor | Registers | Decoded by |
+| --- | --- | --- |
+| Intel | `MSR_TEMPERATURE_TARGET` (0x1A2) once per core at the probe, for TjMax in bits 23:16; `IA32_THERM_STATUS` (0x19C) per core and `IA32_PACKAGE_THERM_STATUS` (0x1B1), whose bits 22:16 count degrees below TjMax when bit 31 says the reading is valid | Intel SDM Vol. 3B; Linux `coretemp`; LibreHardwareMonitor's `IntelCpu.cs` |
+| Intel, family 6 | `IA32_PERF_STATUS` (0x198) per core: bits 47:32 in 1/8192 V, defined from Sandy Bridge on; a core whose field reads 0 gets no channel | Intel SDM Vol. 4; LibreHardwareMonitor |
+| Intel, family 6 | `MSR_PERF_LIMIT_REASONS` (0x64F) and `MSR_RING_PERF_LIMIT_REASONS` (0x6B1): the status bits only, each its own channel of 0 or 1. The log bits stay sticky until software clears them, which is a write | The SDM's table for 6th generation Core processors and later; Linux turbostat for the ring |
+| AMD family 17h, 19h, 1Ah | SMN 0x59800: Tctl in eighths of a degree in bits 31:21, less 49 when bit 19 is set or bits 17:16 are 3; Tdie is Tctl less 10 to 27 on the six processor names k10temp lists. Each CCD's register at a per-model offset from 0x59800, 4 bytes apart: bit 11 valid, bits 10:0 eighths of a degree above -49 | Linux `drivers/hwmon/k10temp.c`, which LibreHardwareMonitor's `Amd17Cpu.cs` follows; k10temp says the CCD layout "is not confirmed from chip datasheets" |
+
+The probe reads every register once and keeps the channels whose register answered, so a model
+without one, or a module that refuses it, leaves that channel out rather than recording a gap
+forever. No register is looked up in a table of models, apart from k10temp's CCD offsets and its
+Tctl offsets, which the hardware doesn't describe itself.
+
+**Cadence.** Package-wide registers are read every 100 ms without moving the thread, on whatever
+core it runs on. The recorder times five reads at the start, round trip through the pipe
+included, and reads every second instead if the median takes over 1 ms, as for the AMD and Intel
+GPUs. Per-core registers are read once a second: each per-core read moves the thread onto that
+core and wakes it if it sleeps, which at 100 ms would change the C-state and power readings the
+recorder is there to watch.
+
+**The off switch.** `pawnio = off` in `blackbox.conf` in the data directory keeps the recorder from
+opening the driver at all. A file that says anything else is an error, which leaves PawnIO off and
+shows the line in `blackbox status`: failing closed means not touching the driver. The service
+reads the file in `%ProgramData%\blackbox`, which only administrators can write.
+
+The readings are unverified on real hardware: the machine this was built on has PawnIO installed,
+but the build ran without elevation, so the device refused it. What is verified there is that an
+unelevated recorder reports `pawnio` absent with the reason and changes nothing else, the off
+switch and a malformed settings file, the worker's protocol against stand-ins, and that a device
+name Windows doesn't have reads as not installed.
 
 ### The ring
 
@@ -643,6 +730,14 @@ Windows without a DLL to find, and it needs no derive macro. Its rollback journa
 lets an unelevated reader open the database read-only in a directory it can't write, which
 write-ahead logging's shared-memory file would not. Its MIT license and SQLite's public domain
 dedication are both accepted already.
+
+### A worker process for driver reads, not a thread
+
+A driver call that never returns can't be abandoned from inside the process that made it, and a
+thread stuck in the kernel can keep its process from exiting. A worker process separates that from
+the recorder: the recorder kills the worker and goes on, and the job object ends the worker if the
+recorder dies. Plain text over pipes costs a few tens of microseconds per read, and it keeps the
+protocol readable when debugging.
 
 ### Stable channel ids
 
