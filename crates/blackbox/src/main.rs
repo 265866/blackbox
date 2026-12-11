@@ -44,6 +44,7 @@ fn main() -> ExitCode {
             && !matches!(
                 invocation,
                 Invocation::Service
+                    | Invocation::BoardWorker
                     | Invocation::PawnioWorker
                     | Invocation::Decode {
                         output: DecodeOutput::Json,
@@ -63,6 +64,8 @@ fn main() -> ExitCode {
         }),
         Invocation::PawnioWorker => blackbox_win::run_pawnio_worker()
             .map_err(|error| format!("the PawnIO worker stopped: {error}").into()),
+        Invocation::BoardWorker => blackbox_win::run_board_worker()
+            .map_err(|error| format!("the board worker stopped: {error}").into()),
         Invocation::Install => service_setup::install(),
         Invocation::Uninstall => service_setup::uninstall(),
         Invocation::Status { data_dir, view } => reading::status(data_dir, view, terminal),
@@ -70,7 +73,11 @@ fn main() -> ExitCode {
         Invocation::Incidents { data_dir, since } => {
             incident_reading::incidents(data_dir, since, terminal)
         }
-        Invocation::Show { data_dir, id } => incident_reading::show(data_dir, id, terminal),
+        Invocation::Show {
+            data_dir,
+            id,
+            columns,
+        } => incident_reading::show(data_dir, id, columns, terminal),
         Invocation::Doctor { data_dir, action } => doctoring::doctor(data_dir, action, terminal),
         Invocation::Analyze { data_dir, dump } => analyzing::analyze(data_dir, &dump, terminal),
         Invocation::Tail {

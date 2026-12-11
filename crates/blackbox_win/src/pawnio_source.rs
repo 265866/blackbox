@@ -22,6 +22,22 @@ use crate::kill_on_close_job::KillOnCloseJob;
 use crate::opened_source::OpenedSource;
 use crate::pawnio_module::{DeviceState, PawnioModule};
 
+/// Separate processes keep the CPU and motherboard timeouts independent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkerKind {
+    Cpu,
+    Board,
+}
+
+impl WorkerKind {
+    fn command(self) -> &'static str {
+        match self {
+            Self::Cpu => "pawnio-worker",
+            Self::Board => "board-worker",
+        }
+    }
+}
+
 /// The package lane's source: package and CCD temperatures and the limit reasons.
 const FAST_SOURCE: &str = "pawnio";
 
@@ -48,10 +64,11 @@ const COST_READS: usize = 5;
 /// waking it if it sleeps, so these are read once a second, not every 100 ms.
 const SLOW_EVERY: NonZeroU32 = NonZeroU32::MIN;
 
-/// CPU registers read through the `PawnIO` driver by a worker process, `blackbox pawnio-worker`.
+/// Hardware registers read through the `PawnIO` driver in separate worker processes.
 ///
 /// Two sources share one worker: `pawnio` for the package lane and `pawnio-cores` for the
-/// per-core lane. Each read is a request on the worker's input and a line on its output. A
+/// per-core lane. The motherboard source has its own worker. Each read is one request and one
+/// response line. A
 /// worker that doesn't answer within 2 seconds is killed, and the next read after the
 /// recorder's backoff starts a new one, unless the killed one is still stuck in the driver.
 #[derive(Debug)]
@@ -78,12 +95,25 @@ impl PawnioSource {
     /// per lane with channels otherwise.
     #[must_use]
     pub fn open(setting: Result<PawnioSetting, String>) -> Vec<OpenedSource<Self>> {
-        match open_link(setting) {
+        Self::start(setting, WorkerKind::Cpu)
+    }
+
+    pub(crate) fn board(setting: Result<PawnioSetting, String>) -> Vec<OpenedSource<Self>> {
+        Self::start(setting, WorkerKind::Board)
+    }
+
+    fn start(setting: Result<PawnioSetting, String>, kind: WorkerKind) -> Vec<OpenedSource<Self>> {
+        match open_link(setting, kind) {
             Ok(opened) => opened,
             Err(state) => vec![OpenedSource {
                 source: None,
                 report: SourceReport {
-                    name: FAST_SOURCE.to_owned(),
+                    name: if kind == WorkerKind::Board {
+                        "board"
+                    } else {
+                        FAST_SOURCE
+                    }
+                    .to_owned(),
                     state,
                     detail: String::new(),
                 },
@@ -94,8 +124,16 @@ impl PawnioSource {
 
 fn open_link(
     setting: Result<PawnioSetting, String>,
+    kind: WorkerKind,
 ) -> Result<Vec<OpenedSource<PawnioSource>>, SourceState> {
-    let ready = start_first_worker(setting).map_err(Refusal::source_state)?;
+    let ready = start_first_worker(setting, kind).map_err(|refusal| match (kind, refusal) {
+        (WorkerKind::Board, Refusal::NotInstalled) => SourceState::Absent {
+            reason:
+                "install PawnIO for direct motherboard readings, or enable HWiNFO shared memory"
+                    .to_owned(),
+        },
+        (_, other) => other.source_state(),
+    })?;
     let ReadyWorker {
         exe,
         job,
@@ -104,12 +142,32 @@ fn open_link(
         detail,
     } = ready;
     let link = Link {
+        kind,
         exe,
         job,
         worker: Some(worker),
         left_behind: Vec::new(),
         channels,
     };
+    if kind == WorkerKind::Board {
+        let channels: Vec<Channel> = link.channels.iter().map(|c| c.channel("board")).collect();
+        return Ok(vec![OpenedSource {
+            report: SourceReport {
+                name: "board".to_owned(),
+                state: SourceState::Available {
+                    channels: u16::try_from(channels.len()).unwrap_or(u16::MAX),
+                },
+                detail,
+            },
+            source: Some(PawnioSource {
+                name: "board",
+                lane: Lane::Slow,
+                cadence: SourceCadence::HalfSecond,
+                channels,
+                link: Arc::new(Mutex::new(link)),
+            }),
+        }]);
+    }
     sources_of(link, &detail)
 }
 
@@ -185,7 +243,7 @@ fn sources_of(
 /// does when it opens the sources, up to the worker's handshake, then stops the worker.
 #[must_use]
 pub fn pawnio_doctor_state(setting: Result<PawnioSetting, String>) -> PawnioState {
-    match start_first_worker(setting) {
+    match start_first_worker(setting, WorkerKind::Cpu) {
         Ok(mut ready) => {
             if let Err(error) = ready.worker.child.kill() {
                 tracing::debug!(%error, "the PawnIO worker had already ended");
@@ -257,7 +315,10 @@ impl Refusal {
 }
 
 /// Checks `setting` and the device, then starts a worker and reads its handshake.
-fn start_first_worker(setting: Result<PawnioSetting, String>) -> Result<ReadyWorker, Refusal> {
+fn start_first_worker(
+    setting: Result<PawnioSetting, String>,
+    kind: WorkerKind,
+) -> Result<ReadyWorker, Refusal> {
     match setting {
         Ok(PawnioSetting::On) => {}
         Ok(PawnioSetting::Off) => return Err(Refusal::TurnedOff),
@@ -282,8 +343,8 @@ fn start_first_worker(setting: Result<PawnioSetting, String>) -> Result<ReadyWor
             None
         }
     };
-    let Started { worker, handshake } =
-        Worker::start(&exe, job.as_ref()).map_err(|failure| Refusal::Failed(failure.reason))?;
+    let Started { worker, handshake } = Worker::start(&exe, job.as_ref(), kind)
+        .map_err(|failure| Refusal::Failed(failure.reason))?;
     match handshake {
         Handshake::Ready { channels, detail } => Ok(ReadyWorker {
             exe,
@@ -325,6 +386,7 @@ impl Source for PawnioSource {
 /// The worker process both sources share, and how to start another.
 #[derive(Debug)]
 struct Link {
+    kind: WorkerKind,
     exe: PathBuf,
     job: Option<KillOnCloseJob>,
     worker: Option<Worker>,
@@ -352,7 +414,7 @@ impl Link {
         } else {
             {
                 let Started { worker, handshake } =
-                    match Worker::start(&self.exe, self.job.as_ref()) {
+                    match Worker::start(&self.exe, self.job.as_ref(), self.kind) {
                         Ok(started) => started,
                         Err(failure) => {
                             self.left_behind.extend(failure.child);
@@ -414,12 +476,16 @@ struct Worker {
 impl Worker {
     /// Starts `exe pawnio-worker` in `job` and reads its handshake. It runs above normal
     /// priority: under all-core load, each move to another core otherwise waits out a time slice.
-    fn start(exe: &Path, job: Option<&KillOnCloseJob>) -> Result<Started, StartFailure> {
+    fn start(
+        exe: &Path,
+        job: Option<&KillOnCloseJob>,
+        kind: WorkerKind,
+    ) -> Result<Started, StartFailure> {
         use std::io::BufRead as _;
         use std::os::windows::process::CommandExt as _;
 
         let mut child = Command::new(exe)
-            .arg("pawnio-worker")
+            .arg(kind.command())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -589,6 +655,7 @@ mod tests {
 
     fn link(exe: PathBuf, key: &str) -> Link {
         Link {
+            kind: super::WorkerKind::Cpu,
             exe,
             job: None,
             worker: None,

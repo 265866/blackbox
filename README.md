@@ -7,8 +7,8 @@ Records hardware sensors and Windows crash evidence in the background, so you ca
 before a crash, freeze or sudden shutdown.
 
 blackbox is for people whose Windows PC crashes, freezes, reboots or loses power without a clear
-cause. It runs as a service that reads CPU power and clocks, GPU temperature, power and clocks,
-disk latency and NVMe health every 100 ms, and writes them to a 32 MiB ring on disk that
+cause. It runs as a service that samples fast counters every 100 ms and records CPU power and
+clocks, GPU readings, disk latency, NVMe health and available motherboard sensors in a 32 MiB ring that
 survives a crash or a power cut. It also reads the event log as it runs, so after the next boot
 `blackbox incidents` says how the machine went down (a blue screen, a freeze, a held power
 button, a sudden reset) and `blackbox show` gives the evidence, what changed on the machine since
@@ -17,8 +17,8 @@ the last incident, and the seconds of sensor data before it.
 Sensor monitors show the present, and a log written the usual way waits in the Windows file
 cache for a second or more, which a crash or power loss empties. blackbox writes each quarter
 second straight to the drive, and every block carries a checksum, so after a power loss it keeps
-everything up to the last whole write. It reads only sources that need no driver: no per-core
-temperatures, board voltages or fan headers yet. It analyzes dumps only with WinDbg installed. It
+everything up to the last whole write. The optional PawnIO driver adds CPU and motherboard
+readings. Sensor availability depends on the hardware. It analyzes dumps only with WinDbg installed. It
 names what Windows recorded but doesn't say what caused it. It runs only on Windows on x86-64 and
 stores data only on this machine. It sends nothing anywhere, except that the debugger asks
 Microsoft's symbol server for the symbols of the modules in a dump it analyzes.
@@ -49,8 +49,11 @@ Microsoft's symbol server for the symbols of the modules in a dump it analyzes.
 - **Checks that a crash will leave evidence.** `blackbox doctor` checks the dump settings, page
   file, crash key, service and debugger, prints the fix for each problem, and `--fix` applies the
   dump settings it recommends. See [Use blackbox](docs/usage.md#check-that-a-crash-leaves-evidence).
-- **Needs no driver.** Windows performance counters, NVIDIA's NVML, the display kernel and the
-  NVMe health log all work without one, and without elevation.
+- **Checks motherboard sensors.** Run `blackbox doctor --probe` to see which voltages,
+  temperatures and fan speeds the board exposes. Direct readings use PawnIO. Blackbox can also
+  record values shared by HWiNFO. See [Motherboard sensors](docs/usage.md#motherboard-sensors).
+- **Works without an extra driver.** Windows performance counters, NVIDIA's NVML, the display
+  kernel and the NVMe health log also work without elevation.
 
 `blackbox tail --seconds 1` after a minute of recording on an i9-9900K with an RTX 3060 Ti:
 

@@ -5,8 +5,8 @@ use blackbox_core::pawnio::{CpuRegisters, LogicalCpu, ModuleFunction, RegisterEr
 use windows_sys::Win32::System::SystemInformation::GROUP_AFFINITY;
 use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadGroupAffinity};
 
+use crate::bus_mutex::BusMutex;
 use crate::pawnio_module::PawnioModule;
-use crate::pci_bus_mutex::PciBusMutex;
 use crate::win_error::WinError;
 
 /// How long an SMN read waits for another program to let go of the PCI bus mutex, as
@@ -22,13 +22,13 @@ const PCI_BUS_WAIT: Duration = Duration::from_millis(10);
 #[derive(Debug)]
 pub(crate) struct PawnioRegisters {
     module: PawnioModule,
-    pci_bus: Option<PciBusMutex>,
+    pci_bus: Option<BusMutex>,
 }
 
 impl PawnioRegisters {
     /// Registers read through `module`, with `pci_bus` taken around SMN reads; without it an
     /// SMN read is refused.
-    pub(crate) fn new(module: PawnioModule, pci_bus: Option<PciBusMutex>) -> Self {
+    pub(crate) fn new(module: PawnioModule, pci_bus: Option<BusMutex>) -> Self {
         Self { module, pci_bus }
     }
 }

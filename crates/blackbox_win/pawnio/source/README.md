@@ -1,7 +1,7 @@
 # PawnIO module source
 
-These are the sources of the two signed PawnIO modules blackbox carries, `../IntelMSR.bin` and
-`../AMDFamily17.bin`, copied byte for byte from the PawnIO.Modules repository. They are here
+These are the sources of the three signed PawnIO modules blackbox carries, `../IntelMSR.bin`,
+`../AMDFamily17.bin` and `../LpcIO.bin`, copied byte for byte from the PawnIO.Modules repository. They are here
 because the modules are licensed under the GNU Lesser General Public License, version 2.1 or
 later, and blackbox distributes them; the license text is `../COPYING`.
 
@@ -15,6 +15,7 @@ later, and blackbox distributes them; the license text is `../COPYING`.
 | --- | --- |
 | `IntelMSR.p` | `IntelMSR.p` |
 | `AMDFamily17.p` | `AMDFamily17.p` |
+| `LpcIO.p` | `LpcIO.p` |
 | `include/pawnio.inc` | `include/pawnio.inc`, which includes the five below |
 | `include/core.inc` | `include/core.inc` |
 | `include/util.inc` | `include/util.inc` |
@@ -27,6 +28,7 @@ The upstream CI builds each module with the Pawn compiler 4.1.7152, from this di
 ```sh
 pawncc IntelMSR.p -iinclude -C64 '-;+' '-(+' -p
 pawncc AMDFamily17.p -iinclude -C64 '-;+' '-(+' -p
+pawncc LpcIO.p -iinclude -C64 '-;+' '-(+' -p
 ```
 
 The PawnIO driver's official build loads only modules signed by its author, so a module built

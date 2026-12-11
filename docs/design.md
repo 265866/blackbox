@@ -24,9 +24,9 @@ incident database as it runs, classifies how each Windows session ended, groups 
 Windows survived, and keeps a system snapshot per recorder session and the samples before each
 incident. It checks whether a crash will leave a dump (`doctor`), copies the dumps and kernel error
 reports Windows keeps into an archive of its own, and runs the debugger's analysis on each dump.
-With the PawnIO driver installed it also records CPU temperatures, Intel limit reasons and core
-voltages. The ETW buffer that lands in crash dumps and the motherboard sensor chip through PawnIO
-come later.
+With PawnIO installed it also records CPU temperatures, Intel limit reasons, core voltages
+and supported motherboard sensors. It can also read board data shared by HWiNFO.
+The ETW buffer that lands in crash dumps is still planned.
 
 ## Architecture
 
@@ -129,12 +129,40 @@ GPU, and Windows lists no Intel display device there, so the processor's integra
 off. What is verified there is that both sources report absent with the reason and change
 nothing else.
 
+### Motherboard sensors
+
+The motherboard reader uses the same worker protocol and deadlines as the CPU reader.
+It has a separate worker process and a 500 ms sampling period. The supervisor accepts a
+replacement worker only if the channel list still matches. A busy bus or a failed read
+leaves a gap in the recording.
+
+The worker loads the signed [LpcIO module](https://github.com/namazso/PawnIO.Modules/blob/40a95f0c812b09f78e05b2d5aa4614cbcef67b0a/LpcIO.p)
+for each configuration port. It holds `Global\Access_ISABUS.HTP.Method` during discovery
+and each batch of reads. The module can write ports. Blackbox restricts those calls to
+configuration entry and exit, selecting a logical device, and addressing registers and
+banks. The recorder sends no addresses or hardware values to the worker. It never
+enables a disabled device or clears a firmware I/O lock.
+
+The chip ID, a stable aligned monitor address and a vendor signature must agree.
+Chip layouts determine the register encoding. A separate wiring table uses both the chip
+and the firmware's baseboard strings to name measured rails, thermistors and fan headers.
+An unknown board keeps numbered readings. The mapping sources and calibration limits are
+recorded in [the wiring table](../crates/blackbox_core/src/superio/wiring.rs) and
+[chip decoder](../crates/blackbox_core/src/superio/chip.rs).
+
+The optional HWiNFO source opens the existing read-only shared memory view under the
+publisher's mutex. It checks section bounds, copies at most 4 MiB and releases the handles
+on each sample. The parser checks the polling time and identifies each reading by its
+sensor ID, instance and reading ID. A reordered table keeps the same channels. Missing
+or renamed readings leave gaps until they return or the recorder starts a new session.
+The interface has no motherboard category, so the reader filters by type, unit and
+original English names. A value from this source always has a `board.hwinfo.` prefix.
+
 ### CPU registers through PawnIO
 
 Per-core temperatures, Intel's limit reasons and AMD's die temperatures are processor registers
 that only kernel code can read. [PawnIO](https://pawnio.eu) is a signed driver that runs small
-signed modules, each of which allows a fixed list of reads; the user installs it, and that is
-their choice to have these readings. blackbox never installs a driver.
+signed modules. The user installs the driver to opt in. Blackbox never installs a driver.
 
 **The worker process.** The recorder only opens the PawnIO device to see that it is there. When it
 opens, it starts `blackbox pawnio-worker`, its own executable, with pipes on its standard input and
@@ -160,7 +188,7 @@ that never returns can keep a killed process from ending, so while one is still 
 worker starts, rather than piling up a stuck process per retry. A worker that doesn't answer its
 handshake within 10 seconds is killed the same way.
 
-**Modules.** blackbox carries `IntelMSR.bin` and `AMDFamily17.bin` from PawnIO.Modules 0.2.12, the
+**Modules.** blackbox carries `IntelMSR.bin`, `AMDFamily17.bin` and `LpcIO.bin` from PawnIO.Modules 0.2.12, the
 signed release files unmodified, inside the executable with `include_bytes!`. The service runs a
 copy in `%ProgramFiles%\blackbox` that only administrators can change, so the module it loads
 changes only with the program; module files beside the executable would need the same protection
@@ -172,8 +200,8 @@ driver is under the GPL with an exception for programs that use it only through 
 controls, as blackbox does: `IOCTL_PIO_LOAD_BINARY`, `IOCTL_PIO_EXECUTE_FN` and
 `IOCTL_PIO_VERSION`, from the driver's `pawnio_um.h`, with the call layout of its `PawnIOLib`.
 
-**Read only.** The worker calls `ioctl_read_msr` and `ioctl_read_smn` and nothing else; both
-modules also have `ioctl_write_msr`, which no code path names. Neither read takes a processor, so
+**CPU reads.** The CPU worker calls `ioctl_read_msr` and `ioctl_read_smn`. Both CPU
+modules also have `ioctl_write_msr`, which no code path calls. Neither read takes a processor, so
 a per-core read moves the worker's thread onto that core with `SetThreadGroupAffinity` and back,
 as LibreHardwareMonitor does. An SMN read writes the address to the root complex's index register
 before it reads the data register, so a read is made while holding `Global\Access_PCI`, the mutex

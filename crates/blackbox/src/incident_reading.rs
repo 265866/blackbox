@@ -3,8 +3,8 @@ use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use blackbox_core::SystemClock;
 use blackbox_core::incidents::{IncidentList, IncidentReport, Store, StoreAccess};
+use blackbox_core::{SystemClock, TailColumns, TailOptions};
 use blackbox_win::LocalZone;
 
 use crate::data_location::{DataLocation, DataUse};
@@ -78,6 +78,7 @@ pub(crate) fn incidents(
 pub(crate) fn show(
     data_dir: Option<PathBuf>,
     id: i64,
+    columns: TailColumns,
     terminal: Option<Terminal>,
 ) -> Result<(), Box<dyn Error>> {
     let location = DataLocation::resolve(data_dir, DataUse::Read)?;
@@ -89,12 +90,16 @@ pub(crate) fn show(
     let report = IncidentReport {
         detail: &detail,
         zone: reading::local_zone(zone.as_ref()),
+        sample_options: &TailOptions {
+            columns,
+            ..TailOptions::default()
+        },
     };
     let mut out = io::stdout().lock();
     if let Some(terminal) = terminal {
         terminal.title(&mut out, "Incident details")?;
     }
-    let columns = terminal.map_or(usize::MAX, |terminal| terminal.width - 3);
-    Terminal::report(terminal, &mut out, report.with_width(columns))?;
+    let width = terminal.map_or(usize::MAX, |terminal| terminal.width - 3);
+    Terminal::report(terminal, &mut out, report.with_width(width))?;
     Ok(())
 }

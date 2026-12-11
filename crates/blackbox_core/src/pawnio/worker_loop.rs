@@ -1,6 +1,7 @@
 use std::io::{self, BufRead, Write};
 
 use crate::pawnio::cpu_registers::CpuRegisters;
+use crate::pawnio::lane::Lane;
 use crate::pawnio::read_plan::{PlanOutcome, ReadPlan};
 use crate::pawnio::worker_line::WorkerLine;
 use crate::pawnio::worker_request::WorkerRequest;
@@ -77,16 +78,29 @@ pub fn worker_loop<R: CpuRegisters>(
         write_line(&mut output, &WorkerLine::Channel(channel.clone()))?;
     }
     write_line(&mut output, &WorkerLine::Ready { detail })?;
+    answer_reads(input, output, |lane| {
+        plan.read(lane, &mut registers)
+            .map_err(|error| error.to_string())
+    })
+}
+
+/// Answers one line per read on the same pipe used for the worker's handshake.
+///
+/// # Errors
+///
+/// Returns an error for malformed requests or failed pipe I/O.
+pub fn answer_reads(
+    input: impl BufRead,
+    mut output: impl Write,
+    mut read: impl FnMut(Lane) -> Result<Vec<Option<f64>>, String>,
+) -> io::Result<()> {
     for line in input.lines() {
         let text = line?;
         let WorkerRequest::Read(lane) = WorkerRequest::parse(&text)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let answer = match plan.read(lane, &mut registers) {
+        let answer = match read(lane) {
             Ok(values) => WorkerLine::Values { lane, values },
-            Err(error) => WorkerLine::Error {
-                lane,
-                reason: error.to_string(),
-            },
+            Err(reason) => WorkerLine::Error { lane, reason },
         };
         write_line(&mut output, &answer)?;
     }

@@ -3,10 +3,10 @@ use std::io;
 use blackbox_core::decode::CpuVendor;
 use blackbox_core::pawnio::{self, ReadPlan, WorkerStart};
 
+use crate::bus_mutex::BusMutex;
 use crate::cpu_facts;
 use crate::pawnio_module::{self, PawnioModule};
 use crate::pawnio_registers::PawnioRegisters;
-use crate::pci_bus_mutex::PciBusMutex;
 
 /// The `PawnIO` modules' release, for `blackbox status`.
 const MODULES_RELEASE: &str = "PawnIO.Modules 0.2.12";
@@ -66,7 +66,7 @@ fn prepare() -> WorkerStart<PawnioRegisters> {
         Err(error) => format!("PawnIO of unknown version ({error})"),
     };
     let pci_bus = if facts.vendor == CpuVendor::Amd {
-        match PciBusMutex::open() {
+        match BusMutex::pci() {
             Ok(mutex) => Some(mutex),
             Err(error) => {
                 return WorkerStart::Failed {

@@ -8,6 +8,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
+use crate::lpc_monitor::{ConfigurationPort, LpcRequest};
 use crate::win_error::WinError;
 
 /// The `PawnIO` device, through the global root, as `LibreHardwareMonitor's` `PawnIo.cs` opens it.
@@ -25,6 +26,10 @@ pub(crate) const INTEL_MSR: &[u8] = include_bytes!("../pawnio/IntelMSR.bin");
 /// `PawnIO.Modules` 0.2.12's signed `AMDFamily17.bin`, unmodified (SHA-256
 /// `dae74615761b78bdf064dfb3e136252ddcc6fc727d88f14738d0e5800d427a91`), LGPL-2.1-or-later.
 pub(crate) const AMD_FAMILY_17: &[u8] = include_bytes!("../pawnio/AMDFamily17.bin");
+
+/// Signed `LpcIO.bin` from the same release. SHA-256
+/// `b3896a1cab0d808fca31fe2ebcae045d59dac690da87b17c858bb8da357eb45e`.
+pub(crate) const LPC_IO: &[u8] = include_bytes!("../pawnio/LpcIO.bin");
 
 /// A handle to the `PawnIO` device with one module loaded into it. Each handle runs one module,
 /// which goes when the handle closes.
@@ -83,17 +88,21 @@ impl PawnioModule {
     /// module doesn't allow.
     pub(crate) fn call(&self, function: ModuleFunction, argument: u64) -> Result<u64, WinError> {
         let input = function.input(argument);
+        self.execute(&input, function.name(), 8)
+    }
+
+    fn execute(&self, input: &[u8], name: &'static str, expected: u32) -> Result<u64, WinError> {
         let mut output = [0_u8; 8];
         let returned = self.control(
             PawnioIoctl::ExecuteFunction,
             input.as_ptr().cast(),
             u32::try_from(input.len()).unwrap_or(u32::MAX),
             output.as_mut_ptr().cast(),
-            8,
-            function.name(),
+            expected,
+            name,
         )?;
-        if returned != 8 {
-            return Err(WinError::from_code(function.name(), 0));
+        if returned != expected {
+            return Err(WinError::from_code(name, 13));
         }
         Ok(u64::from_le_bytes(output))
     }
@@ -157,6 +166,13 @@ impl PawnioModule {
     }
 }
 
+impl ConfigurationPort for PawnioModule {
+    fn lpc(&self, request: &LpcRequest) -> Result<u16, WinError> {
+        let result = self.execute(request.bytes(), request.name(), request.output_bytes())?;
+        u16::try_from(result).map_err(|_| WinError::from_code(request.name(), 13))
+    }
+}
+
 fn open_device() -> io::Result<File> {
     open_path(DEVICE_PATH)
 }
@@ -204,6 +220,11 @@ mod tests {
             super::AMD_FAMILY_17.len(),
             10_652,
             "AMDFamily17.bin of PawnIO.Modules 0.2.12"
+        );
+        assert_eq!(
+            super::LPC_IO.len(),
+            18_076,
+            "LpcIO.bin of PawnIO.Modules 0.2.12"
         );
     }
 }

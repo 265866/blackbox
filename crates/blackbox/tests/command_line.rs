@@ -295,16 +295,16 @@ fn status_without_a_ring_says_how_to_start_one() {
     assert!(message.contains("blackbox run"), "{message}");
 }
 
-#[test]
-fn an_incident_with_many_sensors_repeats_the_times_for_each_group() {
+const ARCHIVED_VRM: &str = "board.hwinfo.asus_nuvoton_nct6798d.vrm_mos.42.2.3.temperature";
+
+fn save_incident_with_board_sensors(dir: &Path) -> String {
     use blackbox_core::incidents::{BootPass, Store, StoreAccess};
     use blackbox_core::{
         Catalog, Channel, MonoNanos, Prominence, Sample, SampleFrame, SampleReading, SessionEnd,
         Unit, UtcMicros,
     };
 
-    let scratch = ScratchDir::new("user's files");
-    let mut store = Store::open(&scratch.0.join("blackbox.db"), StoreAccess::Write).expect("open");
+    let mut store = Store::open(&dir.join("blackbox.db"), StoreAccess::Write).expect("open");
     let last = UtcMicros::from_micros(1_000_000);
     let incidents = store
         .classify_boots(&BootPass {
@@ -315,7 +315,7 @@ fn an_incident_with_many_sensors_repeats_the_times_for_each_group() {
             now: UtcMicros::from_micros(2_000_000),
         })
         .expect("a recorder stopped");
-    let catalog = Catalog {
+    let mut catalog = Catalog {
         channels: (0..5)
             .map(|pin| {
                 Channel::new(
@@ -328,6 +328,10 @@ fn an_incident_with_many_sensors_repeats_the_times_for_each_group() {
             .collect(),
         sources: Vec::new(),
     };
+    catalog.channels.extend([
+        Channel::new(ARCHIVED_VRM, Unit::Celsius, "hwinfo", Prominence::Detail),
+        Channel::new("board.0.fan.1", Unit::Rpm, "board", Prominence::Detail),
+    ]);
     let frame = SampleFrame {
         seq: 1,
         session: 1,
@@ -339,7 +343,11 @@ fn an_incident_with_many_sensors_repeats_the_times_for_each_group() {
                 .iter()
                 .map(|channel| SampleReading {
                     channel: channel.id,
-                    value: 1.234,
+                    value: match channel.key.as_str() {
+                        ARCHIVED_VRM => 64.5,
+                        "board.0.fan.1" => 1450.0,
+                        _ => 1.234,
+                    },
                     age_ms: 0,
                 })
                 .collect(),
@@ -349,7 +357,13 @@ fn an_incident_with_many_sensors_repeats_the_times_for_each_group() {
     store
         .attach_samples(id, Some(&catalog), &[frame])
         .expect("attached");
-    drop(store);
+    id.to_string()
+}
+
+#[test]
+fn an_incident_with_many_sensors_repeats_the_times_for_each_group() {
+    let scratch = ScratchDir::new("user's files");
+    let id = save_incident_with_board_sensors(&scratch.0);
     let overview = screen(&run_in(&scratch.0, &["incidents", "--color=always"]));
     let quoted = scratch.0.to_string_lossy().replace('\'', "''");
     assert!(
@@ -360,12 +374,54 @@ fn an_incident_with_many_sensors_repeats_the_times_for_each_group() {
         overview.contains(&format!("blackbox show {id}")),
         "{overview}"
     );
-    let shown = screen(&run_in(
-        &scratch.0,
-        &["show", &id.to_string(), "--color=always"],
-    ));
+    let shown = screen(&run_in(&scratch.0, &["show", &id, "--color=always"]));
     assert_eq!(shown.matches("time  ").count(), 2, "{shown}");
     assert_eq!(shown.matches("1.234").count(), 5, "{shown}");
+    assert!(!shown.contains(ARCHIVED_VRM), "{shown}");
+    assert!(!shown.contains("board.0.fan.1"), "{shown}");
+}
+
+#[test]
+fn show_selects_archived_board_channels_without_a_ring() {
+    let scratch = ScratchDir::new("archived-board");
+    let id = save_incident_with_board_sensors(&scratch.0);
+    let selected = screen(&run_in(
+        &scratch.0,
+        &[
+            "show",
+            &id,
+            "--channel",
+            "vrm",
+            "--channel",
+            "fan",
+            "--color=always",
+        ],
+    ));
+    assert!(
+        selected.contains(ARCHIVED_VRM) && selected.contains("64.5"),
+        "{selected}"
+    );
+    assert!(
+        selected.contains("board.0.fan.1") && selected.contains("1450"),
+        "{selected}"
+    );
+    assert!(!selected.contains("board.0.voltage"), "{selected}");
+    assert_eq!(selected.matches("time  ").count(), 2, "{selected}");
+
+    let all = run_in(&scratch.0, &["show", &id, "--all"]);
+    assert!(all.status.success(), "{all:?}");
+    let all = stdout(&all);
+    assert!(
+        all.contains(ARCHIVED_VRM) && all.contains("board.0.fan.1"),
+        "{all}"
+    );
+    assert_eq!(all.matches("1.234").count(), 5, "{all}");
+
+    let missing = run_in(&scratch.0, &["show", &id, "--channel", "no.such.sensor"]);
+    assert!(missing.status.success(), "{missing:?}");
+    let missing = stdout(&missing);
+    assert!(missing.contains("No channels match"), "{missing}");
+    assert!(!missing.contains("\ntime "), "{missing}");
 }
 
 #[test]
@@ -395,6 +451,31 @@ fn decode_reads_the_system_log_as_text_and_json() {
         "{json}"
     );
     assert!(!json.contains('\x1b'), "JSON must have no color: {json}");
+}
+
+#[test]
+fn motherboard_probe_honors_settings_without_recording() {
+    let scratch = ScratchDir::new("probe");
+    let settings = scratch.0.join("blackbox.conf");
+    fs::write(&settings, "board = off\n").expect("a settings file");
+    let probe = run_in(&scratch.0, &["doctor", "--probe"]);
+    assert!(probe.status.success(), "{probe:?}");
+    assert!(stdout(&probe).contains("board = off"));
+    assert!(stdout(&probe).contains("No live motherboard readings"));
+    assert!(!stdout(&probe).contains('\u{1b}'));
+    for action in ["--fix", "--undo", "--all"] {
+        assert_eq!(
+            run_in(&scratch.0, &["doctor", "--probe", action])
+                .status
+                .code(),
+            Some(2)
+        );
+    }
+    fs::write(&settings, "board = unknown").expect("a bad setting");
+    let invalid = run_in(&scratch.0, &["doctor", "--probe"]);
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("invalid `board`"));
+    assert_eq!(fs::read_dir(&scratch.0).expect("test folder").count(), 1);
 }
 
 #[test]

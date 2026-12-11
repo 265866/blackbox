@@ -25,6 +25,7 @@ pub(crate) fn doctor(
     terminal: Option<Terminal>,
 ) -> Result<(), Box<dyn Error>> {
     match action {
+        DoctorAction::Probe => probe(data_dir, terminal),
         DoctorAction::Check | DoctorAction::Explain => {
             let inputs = inputs(data_dir.clone())?;
             let report = DoctorReport::of(&inputs);
@@ -49,6 +50,79 @@ pub(crate) fn doctor(
         DoctorAction::Fix { crash_key, confirm } => fix(data_dir, crash_key, confirm),
         DoctorAction::Undo => undo(data_dir),
     }
+}
+
+fn probe(data_dir: Option<PathBuf>, terminal: Option<Terminal>) -> Result<(), Box<dyn Error>> {
+    use blackbox_core::{SourceState, Unit};
+    use blackbox_win::OpenedSources;
+
+    let location = DataLocation::resolve(data_dir, DataUse::Read)?;
+    let opened = OpenedSources::board(location.settings()?);
+    let mut out = io::stdout().lock();
+    if let Some(view) = terminal {
+        view.title(&mut out, "Motherboard sensors")?;
+    }
+    for report in opened.reports {
+        let (tone, text) = match report.state {
+            SourceState::Available { channels } => (
+                Tone::Good,
+                format!("{channels} channels  {}", report.detail),
+            ),
+            SourceState::Absent { reason } => (Tone::Muted, reason),
+            SourceState::Failed { reason } => (Tone::Warning, reason),
+        };
+        if let Some(view) = terminal {
+            writeln!(
+                out,
+                "  {}  {}",
+                view.paint(tone, format_args!("{:<8}", report.name)),
+                view.wrap(text.trim_end(), 12)
+            )?;
+        } else {
+            writeln!(out, "{}: {}", report.name, text.trim_end())?;
+        }
+    }
+    let mut measured = 0;
+    for mut source in opened.sources {
+        let mut values = vec![None; source.channels().len()];
+        if let Err(error) = source.sample(&mut values) {
+            writeln!(out, "{}: {error}", source.name())?;
+            continue;
+        }
+        writeln!(out)?;
+        for (channel, value) in source.channels().iter().zip(values) {
+            let reading = if let Some(value) = value {
+                measured += 1;
+                let precision = match channel.unit {
+                    Unit::Volts => 3,
+                    Unit::Rpm => 0,
+                    _ => 1,
+                };
+                format!("{value:.precision$} {}", channel.unit.symbol())
+            } else {
+                "no reading".to_owned()
+            };
+            if let Some(view) = terminal {
+                writeln!(
+                    out,
+                    "  {}  {}",
+                    view.paint(Tone::Accent, format_args!("{reading:>12}")),
+                    view.wrap(&channel.key, 16)
+                )?;
+            } else {
+                writeln!(out, "{}  {reading}", channel.key)?;
+            }
+        }
+    }
+    if measured == 0 {
+        writeln!(
+            out,
+            "No live motherboard readings. Other sensors can still record."
+        )?;
+    } else {
+        writeln!(out, "\n{measured} live readings. No data was recorded.")?;
+    }
+    Ok(())
 }
 
 fn checks(
@@ -109,6 +183,12 @@ fn checks(
             "Show explanations and manual fixes",
             data_dir,
         )?;
+        terminal.hint(
+            out,
+            "blackbox doctor --probe",
+            "Check motherboard sensors now",
+            data_dir,
+        )?;
     }
     writeln!(out)
 }
@@ -134,7 +214,7 @@ fn inputs(data_dir: Option<PathBuf>) -> Result<DoctorInputs, Box<dyn Error>> {
         service: blackbox_win::service_state(),
         recorder: recorder_state(&location.ring()),
         debugger: Debugger::find().map(|debugger| debugger.path().to_owned()),
-        pawnio: blackbox_win::pawnio_doctor_state(location.pawnio_setting()),
+        pawnio: blackbox_win::pawnio_doctor_state(location.settings().map(|s| s.pawnio)),
     };
     Ok(DoctorInputs {
         dump,
