@@ -438,17 +438,20 @@ the module's JEDEC speed; an XMP profile, such as the 3600 in this machine's
 | `incidents` | Each incident: class, first and last time, count, summary, fingerprint, the reasons for its class, the boot and gap for an unexpected end, its snapshot, and whether its samples are still to be copied |
 | `incident_events` | Which events each incident holds |
 | `incident_samples` | The ring's frames of the 5 minutes before each incident, at 100 ms, and their channels: about 2.6 MB an incident with 70 channels. A program's crash or hang gets none, so the common incidents don't grow the database by gigabytes over a year. |
-| `boots` | Each boot classified, and whether its verdict is settled |
+| `boots` | Each boot classified, whether its verdict is settled, and how the recorder's session before it ended |
 | `archived_files` | Each file the crash archive knows: its kind, SHA-256, size, time, where Windows kept it, where its copy is, or why it has none |
 | `archive_sources` | Each path the archive has read, with the size and time it had, so an unchanged file isn't read again |
 | `incident_files` | Which archived files each incident holds |
 | `dump_analyses` | What the debugger found in each copied dump, or why it found nothing |
 
-`PRAGMA user_version` holds the schema version, 2. A writer creates the schema in a new
-database, and adds version 2's four archive tables to a version 1 database in one transaction;
-version 2 changes none of version 1's tables. A database at a newer version is refused, never
-changed, and a reader refuses one the recorder hasn't created the schema in. A reader opens a
-version 1 database as it is, and shows its incidents without archived files.
+`PRAGMA user_version` holds the schema version, 3. A writer creates the schema in a new
+database, and brings an older one up to date in one transaction: version 2 adds the four archive
+tables, and version 3 adds to `boots` how the recorder's session before each boot ended, so a
+boot classified again after the recorder restarts, as a second crash within the 30 minutes a
+verdict stays open makes it, keeps the recorder's last sign of life instead of falling back to
+Windows' last-alive stamp. A database at a newer version is refused, never changed, and a reader
+refuses one the recorder hasn't created the schema in. A reader opens a version 1 or 2 database
+as it is, and shows a version 1 database's incidents without archived files.
 
 Retention is a year: an incident goes with its events and samples a year after its last event,
 and an event no incident holds a year after it was logged. An archived file's link goes with its
