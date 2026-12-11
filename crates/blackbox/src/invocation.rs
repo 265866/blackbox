@@ -52,6 +52,8 @@ pub(crate) enum Invocation {
     },
     /// Run as the Windows service.
     Service,
+    /// Read CPU registers through `PawnIO` for the recorder that started this process.
+    PawnioWorker,
     /// Register and start the service.
     Install,
     /// Stop and remove the service.
@@ -107,6 +109,7 @@ impl Invocation {
                     .map(|&seconds| Duration::from_secs(seconds)),
             },
             Some(("service", _)) => Self::Service,
+            Some(("pawnio-worker", _)) => Self::PawnioWorker,
             Some(("install", _)) => Self::Install,
             Some(("uninstall", _)) => Self::Uninstall,
             Some(("status", _)) => Self::Status { data_dir },
@@ -276,6 +279,11 @@ fn command() -> Command {
                 .about("Register the recorder as a service that starts with Windows (elevated)"),
         )
         .subcommand(Command::new("uninstall").about("Stop and remove the service (elevated)"))
+        .subcommand(
+            Command::new("pawnio-worker")
+                .hide(true)
+                .about("Read CPU registers through PawnIO for the recorder that started it"),
+        )
         .subcommand(
             Command::new("status")
                 .about("Show where the ring is, how fresh it is and what each source found"),
@@ -548,5 +556,19 @@ mod tests {
             "the dump"
         );
         assert!(parse(&["analyze"]).is_err(), "a dump is needed");
+    }
+
+    #[test]
+    fn the_pawnio_worker_is_a_hidden_command() {
+        assert_eq!(
+            parse(&["pawnio-worker"]).expect("valid"),
+            Invocation::PawnioWorker,
+            "the recorder starts it"
+        );
+        let help = super::command().render_help().to_string();
+        assert!(
+            !help.contains("pawnio-worker"),
+            "not listed in --help: {help}"
+        );
     }
 }
