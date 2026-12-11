@@ -42,7 +42,8 @@ clean-shutdown marker. Without elevation, give it a directory of your own:
 blackbox --data-dir "$env:LOCALAPPDATA\blackbox" run
 ```
 
-Add `--duration 60` to stop cleanly after 60 seconds. Set `BLACKBOX_DATA_DIR` instead of
+Add `--duration 60` to stop cleanly after 60 seconds of recording, counted once the sources
+are open. Set `BLACKBOX_DATA_DIR` instead of
 passing `--data-dir` to every command. Only one recorder can write a ring at a time; a second
 one fails with `another blackbox recorder is already writing`.
 

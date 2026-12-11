@@ -19,21 +19,23 @@ pub(crate) fn run(
     let stop = StopEvent::try_new()?;
     blackbox_win::stop_on_console_events(&stop)?;
     let timer_stop = stop.try_clone()?;
-    if let Some(duration) = duration {
-        thread::spawn(move || {
-            if !timer_stop.wait_timeout(duration)
-                && let Err(error) = timer_stop.signal()
-            {
-                tracing::error!(%error, "the duration couldn't stop the recorder");
-            }
-        });
-    }
+    let start_timer = move || {
+        if let Some(duration) = duration {
+            thread::spawn(move || {
+                if !timer_stop.wait_timeout(duration)
+                    && let Err(error) = timer_stop.signal()
+                {
+                    tracing::error!(%error, "the duration couldn't stop the recorder");
+                }
+            });
+        }
+    };
     tracing::info!(
         version = blackbox_core::version_line(),
         ring = %location.ring().display(),
         "recording; press Ctrl+C to stop"
     );
-    let summary = record(&location, &stop)?;
+    let summary = record(&location, &stop, start_timer)?;
     log_summary(&summary);
     Ok(())
 }
@@ -62,7 +64,7 @@ pub(crate) fn serve(stop: &StopEvent) -> ServiceExit {
         ring = %location.ring().display(),
         "service recording"
     );
-    match record(&location, stop) {
+    match record(&location, stop, || {}) {
         Ok(summary) => {
             log_summary(&summary);
             ServiceExit::Success
@@ -83,9 +85,14 @@ fn report(message: &str) {
     }
 }
 
-/// Opens the ring and every source, and records until `stop` is signaled. `run` and the
-/// service share it.
-fn record(location: &DataLocation, stop: &StopEvent) -> Result<RecordSummary, Box<dyn Error>> {
+/// Opens the ring and every source, calls `started`, and records until `stop` is signaled.
+/// `run` and the service share it. Opening the sources can take seconds, so `run` starts its
+/// `--duration` timer in `started` rather than before.
+fn record(
+    location: &DataLocation,
+    stop: &StopEvent,
+    started: impl FnOnce(),
+) -> Result<RecordSummary, Box<dyn Error>> {
     let ring = RingFile::open_for_recording(
         &location.ring(),
         DEFAULT_RING_BLOCKS,
@@ -93,6 +100,7 @@ fn record(location: &DataLocation, stop: &StopEvent) -> Result<RecordSummary, Bo
     )?;
     let opened = OpenedSources::open();
     let recorder = Recorder::new(opened.sources, opened.reports, SystemClock::start());
+    started();
     Ok(recorder.run(ring, |ticker| stop.ticker(ticker.period()))?)
 }
 
