@@ -12,7 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - *(pawnio)* [**breaking**] read CPU temperatures, voltages and limit reasons through PawnIO ([#14](https://github.com/265866/blackbox/pull/14))
+  Before you switch from an earlier development build, update every copy of `blackbox.exe` you
+  use to read recordings. Older versions cannot read the new volts unit in recordings with
+  per-core VID channels. Use this version or later for `status`, `tail`, and incident samples.
 - check crash-dump readiness, archive crash dumps and analyze them ([#10](https://github.com/265866/blackbox/pull/10))
+- *(gpu)* record AMD GPUs through ADL and Intel GPUs through IGCL ([#8](https://github.com/265866/blackbox/pull/8))
 - *(incidents)* classify how sessions ended and group failures into incidents ([#6](https://github.com/265866/blackbox/pull/6))
 - *(decode)* decode crash and hardware-error events into searchable fingerprints ([#5](https://github.com/265866/blackbox/pull/5))
 - record driverless hardware sensors to a crash-safe ring ([#4](https://github.com/265866/blackbox/pull/4))
@@ -21,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - *(setup)* keep a reinstall that follows uninstall, and name the Windows error ([#19](https://github.com/265866/blackbox/pull/19))
 - *(archive)* say an elevated recorder retries a file it couldn't read ([#18](https://github.com/265866/blackbox/pull/18))
+- *(incidents)* don't read a silence into Windows' last-alive stamp ([#17](https://github.com/265866/blackbox/pull/17))
+- *(incidents)* keep the recorder's last sign of life when a boot is classified again ([#16](https://github.com/265866/blackbox/pull/16))
+- *(incidents)* wait out another writer instead of failing with database is locked ([#15](https://github.com/265866/blackbox/pull/15))
+- *(capture)* read an empty subscription again without an error ([#11](https://github.com/265866/blackbox/pull/11))
+- *(incidents)* match snapshots to sessions by Windows' boot event ([#7](https://github.com/265866/blackbox/pull/7))
 
 ### Other
 
