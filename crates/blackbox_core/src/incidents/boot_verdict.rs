@@ -19,11 +19,8 @@ pub const SUDDEN_GAP: Duration = Duration::from_mins(2);
 /// have been off, which Windows can't tell apart from a hang.
 pub const LONGEST_FREEZE: Duration = Duration::from_hours(1);
 
-/// How much earlier than the real stop `EventLog` 6008's last-alive time is at the least:
-/// Windows writes that stamp at most once a minute (`TimeStampInterval`). It can be far earlier:
-/// the stamp reaches the disk with the registry, minutes late, and in a Hyper-V guest a
-/// 14-minute session ended with it still at the session's start. So a gap within
-/// [`SUDDEN_GAP`] and this proves a sudden stop, and a longer one proves nothing.
+/// Extra time allowed for `EventLog` 6008 when classifying a sudden stop. The stamp can lag
+/// by more than this allowance, so a longer gap alone cannot establish a freeze.
 const ALIVE_STAMP_SLACK: Duration = Duration::from_mins(1);
 
 /// How far before the end of a session the failures logged in it count as related.
@@ -470,8 +467,7 @@ impl<'events> Tree<'events> {
     }
 
     /// Takes the session's last sign of life from the recorder's newest sample, or else from
-    /// `EventLog` 6008's last-alive stamp, and returns how much earlier than the real stop that
-    /// can be: nothing for the recorder, [`ALIVE_STAMP_SLACK`] for the stamp.
+    /// `EventLog` 6008's last-alive stamp. Only the stamp gets [`ALIVE_STAMP_SLACK`].
     fn last_sign_of_life(&mut self) -> Duration {
         if self.alive_from_recording() {
             return Duration::ZERO;
