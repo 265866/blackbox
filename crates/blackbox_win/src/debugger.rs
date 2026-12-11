@@ -226,8 +226,7 @@ mod tests {
     use std::path::Path;
     use std::{env, fs, process};
 
-    use super::installed_by_an_administrator;
-    use crate::data_dir::tests::own;
+    use crate::data_dir::tests;
 
     #[test]
     fn a_debugger_a_user_owns_is_not_run() {
@@ -235,13 +234,13 @@ mod tests {
         fs::create_dir_all(&folder).expect("the folder is created");
         let cdb = folder.join("cdb.exe");
         fs::write(&cdb, b"not a debugger").expect("the file is written");
-        own(&folder);
-        own(&cdb);
-        let found = installed_by_an_administrator(&cdb);
+        tests::own(&folder);
+        tests::own(&cdb);
+        let found = super::installed_by_an_administrator(&cdb);
         fs::remove_dir_all(&folder).expect("the folder is removed");
         assert!(!found, "a cdb.exe and folder a user owns are refused");
         assert!(
-            !installed_by_an_administrator(Path::new(r"C:\no such folder\cdb.exe")),
+            !super::installed_by_an_administrator(Path::new(r"C:\no such folder\cdb.exe")),
             "a missing cdb.exe is refused"
         );
     }
