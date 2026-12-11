@@ -10,6 +10,9 @@ const RING_FILE: &str = "ring.bin";
 /// The service's log file name in the data directory.
 const LOG_FILE: &str = "blackbox.log";
 
+/// The incident database's file name in the data directory.
+const DATABASE_FILE: &str = "blackbox.db";
+
 /// Where a command keeps or finds the ring.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DataLocation {
@@ -89,6 +92,11 @@ impl DataLocation {
     /// The service's log file.
     pub(crate) fn log(&self) -> PathBuf {
         self.dir.join(LOG_FILE)
+    }
+
+    /// The incident database.
+    pub(crate) fn database(&self) -> PathBuf {
+        self.dir.join(DATABASE_FILE)
     }
 
     /// Who may change the ring and the log: in `%ProgramData%\blackbox` a file only SYSTEM or

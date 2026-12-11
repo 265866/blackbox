@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use blackbox_core::{AgeDisplay, TailColumns};
-use clap::builder::{PathBufValueParser, RangedU64ValueParser};
+use clap::builder::{PathBufValueParser, RangedI64ValueParser, RangedU64ValueParser};
 use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 
@@ -37,6 +37,13 @@ pub(crate) enum Invocation {
         since: Option<Duration>,
         output: DecodeOutput,
     },
+    /// List the incidents.
+    Incidents {
+        data_dir: Option<PathBuf>,
+        since: Option<Duration>,
+    },
+    /// Show one incident in full.
+    Show { data_dir: Option<PathBuf>, id: i64 },
     /// Show recent samples.
     Tail {
         data_dir: Option<PathBuf>,
@@ -76,6 +83,16 @@ impl Invocation {
                 } else {
                     DecodeOutput::Text
                 },
+            },
+            Some(("incidents", incidents)) => Self::Incidents {
+                data_dir,
+                since: incidents
+                    .get_one::<u64>("since")
+                    .map(|&days| Duration::from_hours(days * 24)),
+            },
+            Some(("show", show)) => Self::Show {
+                data_dir,
+                id: show.get_one::<i64>("id").copied().unwrap_or(0),
             },
             Some(("tail", tail)) => Self::Tail {
                 data_dir,
@@ -197,6 +214,40 @@ fn command() -> Command {
         )
         .subcommand(tail)
         .subcommand(decode)
+        .subcommand(incidents_command())
+        .subcommand(show_command())
+}
+
+/// The `incidents` command.
+fn incidents_command() -> Command {
+    Command::new("incidents")
+        .about(
+            "List the crashes, freezes, sudden resets and other failures the recorder found, \
+             oldest first",
+        )
+        .arg(
+            Arg::new("since")
+                .long("since")
+                .value_name("DAYS")
+                .value_parser(RangedU64ValueParser::<u64>::new().range(1..=36_500))
+                .help("List only the incidents of the last DAYS days [default: all of them]"),
+        )
+}
+
+/// The `show` command.
+fn show_command() -> Command {
+    Command::new("show")
+        .about(
+            "Show one incident in full: why it got its class, its events, what changed since \
+             the one before, and the samples before it",
+        )
+        .arg(
+            Arg::new("id")
+                .value_name("ID")
+                .required(true)
+                .value_parser(RangedI64ValueParser::<i64>::new().range(1..))
+                .help("The incident's number, as `blackbox incidents` lists it"),
+        )
 }
 
 #[cfg(test)]
@@ -279,6 +330,28 @@ mod tests {
             "60 days as JSON"
         );
         assert!(parse(&["decode", "--since", "0"]).is_err(), "zero days");
+    }
+
+    #[test]
+    fn incidents_reads_days_and_show_an_incident_number() {
+        assert_eq!(
+            parse(&["incidents", "--since", "60"]).expect("valid"),
+            Invocation::Incidents {
+                data_dir: None,
+                since: Some(Duration::from_hours(60 * 24)),
+            },
+            "60 days"
+        );
+        assert_eq!(
+            parse(&["show", "12"]).expect("valid"),
+            Invocation::Show {
+                data_dir: None,
+                id: 12,
+            },
+            "incident 12"
+        );
+        assert!(parse(&["show"]).is_err(), "show needs a number");
+        assert!(parse(&["show", "0"]).is_err(), "incidents count from 1");
     }
 
     #[test]
