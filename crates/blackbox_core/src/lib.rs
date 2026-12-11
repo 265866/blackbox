@@ -4,13 +4,21 @@
 //! It makes no Windows calls. The sensor sources, the ring file and the timers implement the
 //! traits defined here, [`Source`], [`BlockDevice`] and [`Ticker`], in `blackbox_win`.
 
+mod adl_adapter;
+mod adl_pm_log;
 mod board;
 mod channel;
 mod clock;
+mod counter_rate;
 pub mod decode;
+mod gpu_metric;
+mod igcl_item;
+mod igcl_telemetry;
 pub mod incidents;
 mod mono_nanos;
 mod nvme_health;
+mod pci_location;
+mod read_cost;
 mod recorder;
 mod ring;
 mod sample;
@@ -24,10 +32,17 @@ mod unit;
 mod utc_micros;
 mod version_line;
 
+pub use adl_adapter::{AdlAdapter, AdlGpu};
+pub use adl_pm_log::{ADL_PM_LOG_SENSORS, AdlPmLog, AdlSensor};
 pub use channel::{Channel, ChannelId, Prominence};
 pub use clock::{Clock, SystemClock};
+pub use gpu_metric::{GpuMetric, GpuReadings};
+pub use igcl_item::{IgclItem, IgclQuantity};
+pub use igcl_telemetry::{IgclGpu, IgclTelemetry};
 pub use mono_nanos::MonoNanos;
 pub use nvme_health::{NVME_HEALTH_LOG_LEN, NvmeHealth, NvmeHealthValue, ShortNvmeLog};
+pub use pci_location::PciLocation;
+pub use read_cost::ReadCost;
 pub use recorder::{
     COMMIT_PERIOD, FAST_PERIOD, RecordSummary, Recorder, RecorderError, STOP_DEADLINE,
 };
