@@ -688,13 +688,6 @@ struct Processor {
     microcode: Option<String>,
 }
 
-/// A snapshot's row and the boot it was taken in.
-#[derive(Debug, Clone, Copy)]
-struct SnapshotRef {
-    id: i64,
-    time: i64,
-}
-
 /// The newest earlier incident with a snapshot, and that snapshot.
 #[derive(Debug, Clone, Copy)]
 struct EarlierSnapshot {
@@ -702,23 +695,20 @@ struct EarlierSnapshot {
     snapshot: i64,
 }
 
-/// The snapshot taken in the Windows session that `at` falls in: the newest one whose boot is
-/// before `at`, unless a later boot came between.
+/// The snapshot taken in the Windows session that `at` falls in, unless a later boot came
+/// between. Each recorder start in that session took one, and their boot times differ by a few
+/// milliseconds, so the recorder session's own is the newest taken at or before `at`, or the
+/// earliest when `at` came before them all.
 fn session_snapshot(connection: &Connection, at: UtcMicros) -> rusqlite::Result<Option<i64>> {
     use rusqlite::OptionalExtension as _;
 
     let slack = i64::try_from(BOOT_MATCH.as_micros()).unwrap_or(i64::MAX);
-    let Some(found) = connection
+    let Some(boot): Option<i64> = connection
         .query_row(
-            "SELECT id, boot_us FROM snapshots WHERE boot_us IS NOT NULL AND boot_us <= ?1 \
-             ORDER BY boot_us DESC, id DESC LIMIT 1",
+            "SELECT boot_us FROM snapshots WHERE boot_us IS NOT NULL AND boot_us <= ?1 \
+             ORDER BY boot_us DESC LIMIT 1",
             params![at.micros().saturating_add(slack)],
-            |row| {
-                Ok(SnapshotRef {
-                    id: row.get(0)?,
-                    time: row.get(1)?,
-                })
-            },
+            |row| row.get(0),
         )
         .optional()?
     else {
@@ -727,10 +717,25 @@ fn session_snapshot(connection: &Connection, at: UtcMicros) -> rusqlite::Result<
     let later_boot: bool = connection.query_row(
         "SELECT EXISTS (SELECT 1 FROM events WHERE kind = 'kernel_started' \
          AND time_us > ?1 AND time_us <= ?2)",
-        params![found.time.saturating_add(slack), at.micros()],
+        params![boot.saturating_add(slack), at.micros()],
         |row| row.get(0),
     )?;
-    Ok((!later_boot).then_some(found.id))
+    if later_boot {
+        return Ok(None);
+    }
+    connection
+        .query_row(
+            "SELECT id FROM snapshots WHERE boot_us BETWEEN ?1 AND ?2 \
+             ORDER BY taken_us <= ?3 DESC, \
+             CASE WHEN taken_us <= ?3 THEN -taken_us ELSE taken_us END, id LIMIT 1",
+            params![
+                boot.saturating_sub(slack),
+                boot.saturating_add(slack),
+                at.micros()
+            ],
+            |row| row.get(0),
+        )
+        .optional()
 }
 
 fn session_processor(connection: &Connection, at: UtcMicros) -> rusqlite::Result<Processor> {

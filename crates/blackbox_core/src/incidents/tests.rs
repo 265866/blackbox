@@ -896,6 +896,45 @@ fn the_grouping_key_takes_the_microcode_of_the_session_the_event_happened_in() {
 }
 
 #[test]
+fn an_event_takes_the_snapshot_of_the_recorder_session_it_happened_in() {
+    let dir = scratch("recorder-sessions");
+    let mut store = open(&dir);
+    Timeline {
+        before: &[],
+        after: &[],
+    }
+    .store(&mut store);
+    let boot = at(BOOT);
+    for (taken, boot_jitter, microcode) in [(1, 3, "0x1"), (30, 0, "0x2"), (60, 1, "0x3")] {
+        let mut snapshot = SystemSnapshot::new(
+            boot.plus(Duration::from_mins(taken)),
+            Some(boot.plus(Duration::from_millis(boot_jitter))),
+        );
+        snapshot.set("cpu.signature", "906ED");
+        snapshot.set("cpu.microcode", microcode);
+        store.insert_snapshot(&snapshot).expect("stores");
+    }
+    store_events(
+        &mut store,
+        "System",
+        &[whea("2026-12-01T12:45:00.0000000Z", 20)],
+    );
+    let incidents = store.incidents(None).expect("lists");
+    let key = &incidents
+        .first()
+        .expect("an incident")
+        .fingerprint
+        .grouping_key;
+    assert!(
+        key.ends_with("|microcode=0x2"),
+        "the snapshot of the recorder start before the event, whatever the boot times' jitter: \
+         {key}"
+    );
+    drop(store);
+    fs::remove_dir_all(&dir).expect("the test directory should be removable");
+}
+
+#[test]
 fn a_reader_meeting_an_unfinished_write_is_told_to_start_the_recorder() {
     let error = StoreError::sqlite("listing incidents")(rusqlite::Error::SqliteFailure(
         ffi::Error::new(ffi::SQLITE_READONLY_ROLLBACK),
