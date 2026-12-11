@@ -24,5 +24,6 @@ changelog_path = "./CHANGELOG.md"
 changelog_update = true
 changelog_include = [
     "blackbox_core",
+    "blackbox_win",
 ]
 git_tag_enable = true

@@ -3,7 +3,10 @@
 [trellis_lints]
 # Crates allowed to contain unsafe code (`unsafe_outside_unsafe_crate`). Keep unsafe code in a crate
 # of its own and list it here.
-unsafe_crates = []
+# `blackbox_win` holds every Win32 and FFI call: PDH, D3DKMT, NVML loaded at run time, the NVMe
+# health IOCTL, the unbuffered write-through ring file and the service dispatcher. Keeping them in
+# one crate leaves `blackbox_core` and the binary free of unsafe code.
+unsafe_crates = ["blackbox_win"]
 # Type names that may be written with their module, such as `io::Error` (`qualified_type_path`).
 ambiguous_type_names = ["Error", "Result"]
 # Crates whose `#[doc(hidden)]` items this project owns and may use (`foreign_doc_hidden`).
