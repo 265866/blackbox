@@ -181,3 +181,24 @@ fn status_without_a_ring_says_how_to_start_one() {
     assert!(message.contains("there is no ring at"), "{message}");
     assert!(message.contains("blackbox run"), "{message}");
 }
+
+#[test]
+fn decode_reads_the_system_log_as_text_and_json() {
+    let text = run(&["decode", "--since", "36500"]);
+    assert!(text.status.success(), "decode should exit 0: {text:?}");
+    let printed = stdout(&text);
+    assert!(
+        printed.contains("distinct fingerprints:") || printed.starts_with("No WHEA-Logger"),
+        "a report or the empty message: {printed}"
+    );
+    let json = run(&["decode", "--since", "36500", "--json"]);
+    assert!(
+        json.status.success(),
+        "decode --json should exit 0: {json:?}"
+    );
+    let printed = stdout(&json);
+    assert!(
+        printed.starts_with('[') && printed.trim_end().ends_with(']'),
+        "a JSON array: {printed}"
+    );
+}

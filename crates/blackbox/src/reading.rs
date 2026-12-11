@@ -71,7 +71,7 @@ fn read(location: &DataLocation) -> Result<RingSnapshot, Box<dyn Error>> {
 }
 
 /// The clock to show times on: Windows's time zone, or UTC when Windows can't say.
-fn local_zone(zone: Option<&LocalZone>) -> &dyn TimeZone {
+pub(crate) fn local_zone(zone: Option<&LocalZone>) -> &dyn TimeZone {
     match zone {
         Some(zone) => zone,
         None => &UtcOffset::UTC,
