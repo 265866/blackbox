@@ -189,16 +189,18 @@ own, so a channel the account can't read is left out with a warning and the othe
 
 | Channel | Providers and IDs |
 | --- | --- |
-| System | WHEA-Logger, every ID; Kernel-Power 41, 86 and 109; `EventLog` 6005, 6006 and 6008; Kernel-General 12 and 13; Kernel-Boot 20; `BugCheck` 1001; volmgr 46, 161 and 162; Display 4101; every `nvlddmkm` event; disk 7, 51 and 153; `stornvme`, `storahci` and `storport` 11 and 129; Ntfs 55, 98 and 140; Resource-Exhaustion-Detector 2004 |
+| System | WHEA-Logger, every ID; Kernel-Power 41 and 86; `EventLog` 6006 and 6008; Kernel-General 12 and 13; Kernel-Boot 20; `BugCheck` 1001; volmgr 46, 161 and 162; Display 4101; every `nvlddmkm` event; disk 7, 51, 153 and 154; `stornvme`, `storahci` and `storport` 11 and 129; Ntfs 55, 98 and 140; Resource-Exhaustion-Detector 2004 |
 | Application | Application Error 1000; Application Hang 1002; Windows Error Reporting 1001 for `LiveKernelEvent` and `BlueScreen` reports |
-| Kernel Plug and Play Device Management | Its events 1010 (surprise removed as missing) and 1011 (surprise removed as failing) |
+| Kernel Plug and Play Device Management | Its event 1011 (surprise removed as failing) |
 
 Kernel-Power 125 and 137 aren't captured: one says a thermal zone was found and the other that
 firmware changed memory types across sleep, and neither is a failure.
 
 Each subscription is a pull subscription with a bookmark. The thread reads up to 256 events at a
-time from each channel, stores them and the channel's new bookmark in one transaction, and waits
-on the subscriptions' signals and the stop event, waking at least once a minute. On the first
+time from each channel until it reports no more, stores each batch and the channel's new bookmark
+in one transaction, and waits on the subscriptions' signals and the stop event, waking at least
+once a minute. After a wake that read events it waits a second on the stop event alone, so a
+storm commits about once a second, and a stop still ends the wait at once. On the first
 start there is no bookmark, so it reads the whole log; after that it starts after the bookmark,
 so events logged while the recorder was stopped are read when it starts, and an event read twice
 after a crash is stored once, by its channel, record number and time.
@@ -230,22 +232,29 @@ at its `StartTime`. The events between the boot before and this one are the sess
 and the events of this boot's first 30 minutes are what Windows said about it. A fixed decision
 tree over the ways Windows ends a session decides the class, in this order:
 
-1. No Kernel-Power 41, no 6008, and Kernel-Boot 20 doesn't say `LastShutdownGood` is false: if
+1. Kernel-Power 86 in the boot's first 30 minutes, where Windows logs it after a critical
+   shutdown, or in the session that ended past its own first 30 minutes, since one there is
+   about the session before: a thermal shutdown, whether or not the shutdown was clean.
+2. No Kernel-Power 41, no 6008, and Kernel-Boot 20 doesn't say `LastShutdownGood` is false: if
    Kernel-General 13 or 6006 came before the boot, or `LastShutdownGood` is true, Windows shut
    down cleanly and there is no incident. If nothing says either way, the boot is left
    unclassified, as for the oldest boot in a log that has lost the events before it.
-2. A bug check code from Kernel-Power 41, `BugCheck` 1001 or a `BlueScreen` report: `0xE2` is a
-   manual crash and `0x1C8` a power button bug check; otherwise volmgr 161 or 46 means no dump,
-   volmgr 162, `BugCheck` 1001 or the report a dump, and none of them no dump.
-3. Kernel-Power 86 in the session that ended: a thermal shutdown.
+3. A bug check code from Kernel-Power 41 or `BugCheck` 1001: `0xE2` is a manual crash and
+   `0x1C8` a power button bug check; otherwise volmgr 161 or 46 means no dump, volmgr 162 or
+   `BugCheck` 1001 a dump, and none of them no dump. A `BlueScreen` report is no evidence: on
+   this machine Windows Error Reporting logs a queued report again every few hours and within a
+   minute of every boot, so once the original event is gone a re-log would give a new boot an
+   old crash's code. Kernel-Power 41 and `BugCheck` 1001 carry the code of a fresh crash.
 4. `PowerButtonTimestamp` or `LongPowerButtonPressDetected` in Kernel-Power 41: a held power
    button, at the time Windows saw it.
 5. Anything else stopped with no word from Windows. The gap from the last sign of life to the
    boot decides: 2 minutes or less is a hard reset or power loss, since a restart takes most of
-   a minute and a user who noticed a freeze takes longer; more than that, up to an hour, is a
-   freeze ended by a reset; past an hour the machine may as well have been off, which Windows
-   can't tell from a hang, so it is a hard reset or power loss again, with the gap in the
-   reasons.
+   a minute and a user who noticed a freeze takes longer. More than that, up to an hour, is
+   `silent then reset`: the machine went silent, then was reset, or lost power and was switched
+   back on minutes later, which Windows can't tell apart. Past an hour the machine may as well
+   have been off, so it is a hard reset or power loss again, with the gap in the reasons. When
+   Kernel-Power 41's `SleepInProgress` is set, the reasons and summary say the gap includes
+   time asleep.
 
 The last sign of life is the recorder's newest durable sample, when the recorder ran in that
 session and stopped without its marker; otherwise `EventLog` 6008's last-alive time, which
@@ -255,7 +264,7 @@ session started, Windows didn't restart, and the incident is `recorder stopped` 
 process was killed or crashed.
 
 Every unexpected end is one incident, keyed by its boot, holding the events the tree read, so a
-blue screen's Kernel-Power 41, `BugCheck` 1001, volmgr 162 and report are one incident, and the
+blue screen's Kernel-Power 41, `BugCheck` 1001 and volmgr 162 are one incident, and the
 failures logged in the 10 minutes before the last sign of life. `BugCheck` 1001 comes once
 Windows has read the dump, which can be minutes after the boot, so a boot's verdict and incident
 are replaced as evidence arrives until the boot is 30 minutes old or the next boot has come.
@@ -277,8 +286,8 @@ The capture thread takes a snapshot when the recorder starts, without a driver o
 | Processor name, vendor, signature and loaded microcode revision | `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0`: `ProcessorNameString`, `CPU Family Model Stepping` (or `Identifier`), `Update Revision` |
 | Firmware vendor, version and date, and the board | `HKLM\HARDWARE\DESCRIPTION\System\BIOS` |
 | Each memory module's maker, part number, size, rated and configured speed | SMBIOS type 17 structures from `GetSystemFirmwareTable('RSMB')`, by DMTF DSP0134 |
-| Each display adapter's name, driver version and date | The display adapter class key's numbered subkeys |
-| Each drive's model and firmware revision | `IOCTL_STORAGE_QUERY_PROPERTY` on each `\\.\PhysicalDriveN`, with no access rights |
+| Each display adapter's and storage controller's name, driver version and date | The numbered subkeys of the display adapter, `SCSIAdapter` and `HDC` class keys, `{4d36e968-e325-11ce-bfc1-08002be10318}`, `{4d36e97b-e325-11ce-bfc1-08002be10318}` and `{4d36e96a-e325-11ce-bfc1-08002be10318}` |
+| Each internal drive's model and firmware revision, leaving out USB drives and file-backed virtual disks, which come and go and renumber the drives | `IOCTL_STORAGE_QUERY_PROPERTY` on each `\\.\PhysicalDriveN`, with no access rights |
 | The Windows build and version | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` |
 
 A snapshot is a set of dotted keys and values, such as `gpu.0000.driver`, so two snapshots
@@ -298,12 +307,12 @@ profile, such as the 3600 in this machine's `F4-3600C18-32GVK`, isn't in SMBIOS.
 | `snapshots`, `snapshot_items` | Each system snapshot: when, the boot it was taken in, and its keys and values |
 | `incidents` | Each incident: class, first and last time, count, summary, fingerprint, the reasons for its class, the boot and gap for an unexpected end, its snapshot, and whether its samples are still to be copied |
 | `incident_events` | Which events each incident holds |
-| `incident_samples` | The ring's frames of the 5 minutes before each incident, at 100 ms, and their channels |
-| `boots` | Each boot classified, its class, and whether its verdict is settled |
+| `incident_samples` | The ring's frames of the 5 minutes before each incident, at 100 ms, and their channels: about 2.6 MB an incident with 70 channels. A program's crash or hang gets none, so the common incidents don't grow the database by gigabytes over a year. |
+| `boots` | Each boot classified, and whether its verdict is settled |
 
-`PRAGMA user_version` holds the schema version. A writer runs the steps from the version it finds
-to its own in one transaction; a database from a newer blackbox is refused, never changed, and a
-reader refuses one the recorder hasn't upgraded yet. Retention is a year: an incident goes with
+`PRAGMA user_version` holds the schema version, 1. A writer creates the schema in a new
+database; a database at another version, as from a newer blackbox, is refused, never changed,
+and a reader refuses one the recorder hasn't created the schema in. Retention is a year: an incident goes with
 its events and samples a year after its last event, and an event no incident holds a year after
 it was logged. Samples are copied from the ring when an incident is found within the ring's
 reach: for the end of the previous session, from the ring as it was before the recorder started

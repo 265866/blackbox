@@ -3,9 +3,8 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, Row, Transaction, params};
 
-use crate::channel::ChannelId;
 use crate::decode::{EventMessage, EventRecord, Fingerprint};
-use crate::incidents::boot_evidence::{BootEvidence, RecordingEnd, RecordingStop};
+use crate::incidents::boot_evidence::BootEvidence;
 use crate::incidents::boot_verdict::{self, BootVerdict};
 use crate::incidents::captured_event::CapturedEvent;
 use crate::incidents::event_kind::EventKind;
@@ -15,9 +14,8 @@ use crate::incidents::span::Span;
 use crate::incidents::store_error::StoreError;
 use crate::incidents::stored_event::StoredEvent;
 use crate::incidents::system_snapshot::{CPU_MICROCODE, CPU_SIGNATURE, SystemSnapshot};
-use crate::mono_nanos::MonoNanos;
-use crate::ring::{ByteCursor, ByteSink, Catalog};
-use crate::sample::{Sample, SampleFrame, SampleReading};
+use crate::ring::{self, ByteCursor, ByteSink, Catalog, SessionEnd};
+use crate::sample::SampleFrame;
 use crate::utc_micros::UtcMicros;
 
 /// How long events, incidents and snapshots are kept: a year, counted from an incident's last
@@ -38,7 +36,7 @@ pub const SAMPLE_WINDOW: Duration = Duration::from_mins(5);
 
 /// How far back the ring reaches, about: an incident older than this when it is found gets no
 /// copied samples, since the ring has overwritten them.
-const RING_REACH: Duration = Duration::from_mins(30);
+pub const RING_REACH: Duration = Duration::from_mins(30);
 
 /// How many of an incident's events `detail` reads; a storm's others are counted.
 const DETAIL_EVENTS: i64 = 50;
@@ -46,13 +44,9 @@ const DETAIL_EVENTS: i64 = 50;
 /// How far from a snapshot's boot time the boot's Kernel-General 12 event may be logged.
 const BOOT_MATCH: Duration = Duration::from_mins(5);
 
-/// The schema, one step per version. A database at version N runs the steps after N, in order,
-/// in one transaction, and records the version reached in `PRAGMA user_version`.
-const MIGRATIONS: [&str; 1] = [SCHEMA_V1];
-
 /// Version 1: the captured events and their bookmarks, the system snapshots, the incidents
 /// with their events and copied samples, and the boots already classified.
-pub(crate) const SCHEMA_V1: &str = "CREATE TABLE bookmarks (
+const SCHEMA_V1: &str = "CREATE TABLE bookmarks (
         channel TEXT PRIMARY KEY,
         xml TEXT NOT NULL
     ) STRICT;
@@ -117,7 +111,6 @@ pub(crate) const SCHEMA_V1: &str = "CREATE TABLE bookmarks (
     ) STRICT;
     CREATE TABLE boots (
         boot_us INTEGER PRIMARY KEY,
-        class TEXT,
         settled INTEGER NOT NULL
     ) STRICT;";
 
@@ -132,7 +125,7 @@ pub struct Store {
 /// What a command does with the database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreAccess {
-    /// The recorder: creates the database, upgrades its schema and writes it.
+    /// The recorder: creates the database and writes it.
     Write,
     /// `incidents` and `show`: reads a database the recorder created, without changing it.
     Read,
@@ -143,7 +136,7 @@ pub enum StoreAccess {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BootPass {
     /// How the recorder's previous session ended, from the ring.
-    pub recording: Option<RecordingEnd>,
+    pub recording: Option<SessionEnd>,
     /// When the running Windows session started.
     pub current_boot: Option<UtcMicros>,
     /// The time now.
@@ -151,24 +144,14 @@ pub struct BootPass {
 }
 
 impl Store {
-    /// Opens the database at `path` for `access`. A writer creates it if it is missing and
-    /// brings its schema up to date; a reader refuses a missing database or an older schema.
+    /// Opens the database at `path` for `access`. A writer creates it and its schema if it is
+    /// missing; a reader refuses a missing database or one without a schema.
     ///
     /// # Errors
     ///
-    /// Returns an error when `SQLite` can't open the file or run the schema steps, or the schema
-    /// is newer than this build knows.
+    /// Returns an error when `SQLite` can't open the file or create the schema, or the schema
+    /// is not the one this build knows.
     pub fn open(path: &Path, access: StoreAccess) -> Result<Self, StoreError> {
-        Self::open_with(path, access, &MIGRATIONS)
-    }
-
-    /// Opens the database at `path` for `access` with the schema `steps`, so a test can add
-    /// a later step.
-    pub(crate) fn open_with(
-        path: &Path,
-        access: StoreAccess,
-        steps: &[&str],
-    ) -> Result<Self, StoreError> {
         if access == StoreAccess::Read && !path.exists() {
             return Err(StoreError::Missing {
                 path: path.display().to_string(),
@@ -185,7 +168,7 @@ impl Store {
             .and_then(|()| connection.pragma_update(None, "foreign_keys", true))
             .map_err(StoreError::sqlite("setting up the connection"))?;
         let mut store = Self { connection };
-        store.migrate(access, steps)?;
+        store.create_schema(path, access)?;
         Ok(store)
     }
 
@@ -200,32 +183,29 @@ impl Store {
             .map_err(StoreError::sqlite("reading the schema version"))
     }
 
-    fn migrate(&mut self, access: StoreAccess, steps: &[&str]) -> Result<(), StoreError> {
-        let found = self.schema_version()?;
-        let supported = i64::try_from(steps.len()).unwrap_or(i64::MAX);
-        if found > supported {
-            return Err(StoreError::NewerSchema { found, supported });
+    fn create_schema(&mut self, path: &Path, access: StoreAccess) -> Result<(), StoreError> {
+        match (self.schema_version()?, access) {
+            (1, _) => Ok(()),
+            (0, StoreAccess::Write) => {
+                let action = "creating the schema";
+                let transaction = self
+                    .connection
+                    .transaction()
+                    .map_err(StoreError::sqlite(action))?;
+                transaction
+                    .execute_batch(SCHEMA_V1)
+                    .and_then(|()| transaction.pragma_update(None, "user_version", 1))
+                    .and_then(|()| transaction.commit())
+                    .map_err(StoreError::sqlite(action))
+            }
+            (0, StoreAccess::Read) => Err(StoreError::Missing {
+                path: path.display().to_string(),
+            }),
+            (found, _) => Err(StoreError::NewerSchema {
+                found,
+                supported: 1,
+            }),
         }
-        if found == supported {
-            return Ok(());
-        }
-        if access == StoreAccess::Read {
-            return Err(StoreError::OlderSchema { found, supported });
-        }
-        let action = "upgrading the schema";
-        let transaction = self
-            .connection
-            .transaction()
-            .map_err(StoreError::sqlite(action))?;
-        for step in steps.iter().skip(usize::try_from(found).unwrap_or(0)) {
-            transaction
-                .execute_batch(step)
-                .map_err(StoreError::sqlite(action))?;
-        }
-        transaction
-            .pragma_update(None, "user_version", supported)
-            .and_then(|()| transaction.commit())
-            .map_err(StoreError::sqlite(action))
     }
 
     /// The bookmark saved for `channel`, as `EvtRender` writes one.
@@ -261,29 +241,35 @@ impl Store {
             .map_err(StoreError::sqlite("looking up a report"))
     }
 
-    /// Stores `events` from `channel` and its new `bookmark` in one transaction, and returns the
-    /// rows of the events that weren't stored before, oldest first. An event already stored,
-    /// by its channel, record number and time, or by its report for a Windows Error Reporting
-    /// event, is skipped, so reading events again after a crash stores nothing twice.
+    /// Stores `events` from `channel` and its new `bookmark`, and makes incidents of the failures
+    /// Windows survived among them, in one transaction, so no stored event is left out of its
+    /// incident. Returns the rows of the incidents started. An event already stored, by its
+    /// channel, record number and time, or by its report for a Windows Error Reporting event, is
+    /// skipped, so reading events again after a crash stores nothing twice.
     ///
     /// Each event's grouping key gets the processor signature and microcode of the snapshot of
-    /// the Windows session it happened in, when one was taken.
+    /// the Windows session it happened in, when one was taken. A new event joins the open
+    /// incident of its class and grouping key whose last event is less than [`REPEAT_WINDOW`]
+    /// before it, and otherwise starts one. A new incident found within [`RING_REACH`] of `now`
+    /// is marked for its samples to be copied, unless it is a program's crash or hang.
     ///
     /// # Errors
     ///
-    /// Returns an error when `SQLite` fails; nothing is stored then.
+    /// Returns an error when `SQLite` fails or a stored event doesn't read; nothing is stored
+    /// then.
     pub fn insert_events(
         &mut self,
         channel: &str,
         events: &[CapturedEvent],
         bookmark: Option<&str>,
+        now: UtcMicros,
     ) -> Result<Vec<i64>, StoreError> {
         let action = "storing captured events";
         let transaction = self
             .connection
             .transaction()
             .map_err(StoreError::sqlite(action))?;
-        let mut inserted = Vec::new();
+        let mut started = Vec::new();
         for event in events {
             let processor = session_processor(&transaction, event.record.time)
                 .map_err(StoreError::sqlite(action))?;
@@ -312,8 +298,15 @@ impl Store {
                     ],
                 )
                 .map_err(StoreError::sqlite(action))?;
-            if changed > 0 {
-                inserted.push(transaction.last_insert_rowid());
+            if changed == 0 {
+                continue;
+            }
+            let stored = load_event(&transaction, transaction.last_insert_rowid())?;
+            if let Some(class) = IncidentClass::of_live_event(stored.kind, stored.record.level)
+                && let Some(new) = group_one(&transaction, &stored, class, now)
+                    .map_err(StoreError::sqlite(action))?
+            {
+                started.push(new);
             }
         }
         if let Some(bookmark) = bookmark {
@@ -326,7 +319,7 @@ impl Store {
                 .map_err(StoreError::sqlite(action))?;
         }
         transaction.commit().map_err(StoreError::sqlite(action))?;
-        Ok(inserted)
+        Ok(started)
     }
 
     /// Stores `snapshot` and returns its row.
@@ -362,43 +355,6 @@ impl Store {
         Ok(id)
     }
 
-    /// Makes incidents of the failures Windows survived among the events at rows `ids`, oldest
-    /// first: an event joins the open incident of its class and grouping key whose last event
-    /// is less than [`REPEAT_WINDOW`] before it, and otherwise starts a new one. Returns the
-    /// rows of the incidents started.
-    ///
-    /// A new incident found within the ring's reach of `now` is marked for its samples to be
-    /// copied.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when `SQLite` fails.
-    pub fn group_live_events(
-        &mut self,
-        ids: &[i64],
-        now: UtcMicros,
-    ) -> Result<Vec<i64>, StoreError> {
-        let action = "grouping events into incidents";
-        let transaction = self
-            .connection
-            .transaction()
-            .map_err(StoreError::sqlite(action))?;
-        let mut started = Vec::new();
-        for &id in ids {
-            let event = load_event(&transaction, id)?;
-            let Some(class) = IncidentClass::of_live_event(event.kind, event.record.level) else {
-                continue;
-            };
-            if let Some(new) =
-                group_one(&transaction, &event, class, now).map_err(StoreError::sqlite(action))?
-            {
-                started.push(new);
-            }
-        }
-        transaction.commit().map_err(StoreError::sqlite(action))?;
-        Ok(started)
-    }
-
     /// Classifies every boot not yet settled, by [`BootVerdict::classify`], and keeps one
     /// incident per unexpected end, replaced as late evidence arrives until the boot is
     /// [`SETTLE`] old. When the recorder's previous session stopped without its marker after
@@ -417,13 +373,16 @@ impl Store {
             .map_err(StoreError::sqlite(action))?;
         let mut changed = Vec::new();
         let mut recording = pass.recording;
-        if let (Some(end), Some(boot)) = (pass.recording, pass.current_boot)
-            && end.stop == RecordingStop::Unclean
-            && let Some(last) = end.last_sample
+        if let (
+            Some(SessionEnd::Unclean {
+                last_alive: Some(last),
+            }),
+            Some(boot),
+        ) = (pass.recording, pass.current_boot)
             && last >= boot
         {
             recording = None;
-            changed.push(
+            changed.extend(
                 recorder_stopped(&transaction, last, boot, pass.now)
                     .map_err(StoreError::sqlite(action))?,
             );
@@ -443,8 +402,11 @@ impl Store {
             let before = events_between(&transaction, previous, boot)?;
             let after = events_between(&transaction, boot, head_end)?;
             let ring = recording.filter(|end| {
-                end.last_sample
-                    .is_some_and(|last| (previous..boot).contains(&last))
+                let last = match *end {
+                    SessionEnd::Clean { at } => Some(at),
+                    SessionEnd::Unclean { last_alive } => last_alive,
+                };
+                last.is_some_and(|last| (previous..boot).contains(&last))
             });
             let verdict = BootVerdict::classify(&BootEvidence {
                 boot,
@@ -582,7 +544,8 @@ impl Store {
             .collect()
     }
 
-    /// Everything about the incident `id`, or `None` when there is no such incident.
+    /// Everything about the incident `id`, or `None` when there is no such incident, read in one
+    /// transaction so the recorder's writes meanwhile can't make its parts disagree.
     ///
     /// # Errors
     ///
@@ -591,8 +554,11 @@ impl Store {
         use rusqlite::OptionalExtension as _;
 
         let action = "reading an incident";
-        let row = self
+        let read = self
             .connection
+            .unchecked_transaction()
+            .map_err(StoreError::sqlite(action))?;
+        let row = read
             .query_row(
                 &format!("SELECT {INCIDENT_COLUMNS} FROM incidents WHERE id = ?1"),
                 params![id],
@@ -606,10 +572,10 @@ impl Store {
         let snapshot_id = row.snapshot_id;
         let first = row.first_us;
         let incident = row.into_incident()?;
-        let mut statement = self
-            .connection
+        let mut statement = read
             .prepare(
-                "SELECT events.id FROM incident_events JOIN events ON events.id = incident_events.event_id \
+                "SELECT events.id FROM incident_events \
+                 JOIN events ON events.id = incident_events.event_id \
                  WHERE incident_id = ?1 ORDER BY events.time_us, events.id LIMIT ?2",
             )
             .map_err(StoreError::sqlite(action))?;
@@ -617,8 +583,7 @@ impl Store {
             .query_map(params![id, DETAIL_EVENTS], |row| row.get(0))
             .and_then(Iterator::collect);
         let ids = ids.map_err(StoreError::sqlite(action))?;
-        let total: i64 = self
-            .connection
+        let total: i64 = read
             .query_row(
                 "SELECT count(*) FROM incident_events WHERE incident_id = ?1",
                 params![id],
@@ -627,18 +592,18 @@ impl Store {
             .map_err(StoreError::sqlite(action))?;
         let mut events = Vec::with_capacity(ids.len());
         for event in &ids {
-            events.push(load_event(&self.connection, *event)?);
+            events.push(load_event(&read, *event)?);
         }
         let snapshot = snapshot_id
-            .map(|snapshot| load_snapshot(&self.connection, snapshot))
+            .map(|snapshot| load_snapshot(&read, snapshot))
             .transpose()
             .map_err(StoreError::sqlite(action))?;
         let changes = match &snapshot {
-            Some(snapshot) => changes_since_earlier(&self.connection, id, first, snapshot)
+            Some(snapshot) => changes_since_earlier(&read, id, first, snapshot)
                 .map_err(StoreError::sqlite(action))?,
             None => None,
         };
-        let samples = load_samples(&self.connection, id).map_err(StoreError::sqlite(action))?;
+        let samples = load_samples(&read, id).map_err(StoreError::sqlite(action))?;
         Ok(Some(IncidentDetail {
             incident,
             more_events: u64::try_from(total - i64::try_from(ids.len()).unwrap_or(0)).unwrap_or(0),
@@ -794,7 +759,7 @@ fn load_event(connection: &Connection, id: i64) -> Result<StoredEvent, StoreErro
     let action = "reading an event";
     let row = connection
         .query_row(
-            "SELECT kind, summary, search, grouping_key, xml, id FROM events WHERE id = ?1",
+            "SELECT summary, search, grouping_key, xml, id FROM events WHERE id = ?1",
             params![id],
             EventRow::read,
         )
@@ -811,7 +776,7 @@ fn events_between(
     let action = "reading events";
     let mut statement = connection
         .prepare(
-            "SELECT kind, summary, search, grouping_key, xml, id FROM events \
+            "SELECT summary, search, grouping_key, xml, id FROM events \
              WHERE time_us >= ?1 AND time_us < ?2 ORDER BY time_us, id",
         )
         .map_err(StoreError::sqlite(action))?;
@@ -827,7 +792,6 @@ fn events_between(
 /// An event's row as `SQLite` gives it.
 #[derive(Debug)]
 struct EventRow {
-    kind: String,
     summary: String,
     search: String,
     grouping_key: String,
@@ -838,25 +802,24 @@ struct EventRow {
 impl EventRow {
     fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
-            kind: row.get(0)?,
-            summary: row.get(1)?,
-            search: row.get(2)?,
-            grouping_key: row.get(3)?,
-            xml: row.get(4)?,
-            id: row.get(5)?,
+            summary: row.get(0)?,
+            search: row.get(1)?,
+            grouping_key: row.get(2)?,
+            xml: row.get(3)?,
+            id: row.get(4)?,
         })
     }
 
     fn into_event(self) -> Result<StoredEvent, StoreError> {
-        let kind = EventKind::parse(&self.kind).ok_or(StoreError::Unreadable {
-            what: "an event kind",
-            value: self.kind.clone(),
-        })?;
         let record = EventRecord::from_xml(&self.xml, EventMessage::Unavailable(String::new()))
             .map_err(|error| StoreError::Unreadable {
                 what: "an event's XML",
                 value: error.to_string(),
             })?;
+        let kind = EventKind::of(&record).ok_or_else(|| StoreError::Unreadable {
+            what: "an event of a kind this blackbox doesn't capture",
+            value: format!("{} {}", record.provider, record.event_id),
+        })?;
         Ok(StoredEvent {
             id: self.id,
             kind,
@@ -903,7 +866,9 @@ fn group_one(
         return Ok(None);
     }
     let snapshot = session_snapshot(transaction, time)?;
-    let samples_until = (time >= now.minus(RING_REACH)).then_some(time.micros());
+    let samples_until = (time >= now.minus(RING_REACH)
+        && !matches!(class, IncidentClass::AppCrash | IncidentClass::AppHang))
+    .then_some(time.micros());
     let reason = format!(
         "{} {} at {}: {}",
         event.record.provider,
@@ -976,17 +941,13 @@ fn save_boot(
     transaction: &Transaction<'_>,
     boot: UtcMicros,
     verdict: Option<&BootVerdict>,
-    ring: Option<RecordingEnd>,
+    ring: Option<SessionEnd>,
     settled: bool,
 ) -> rusqlite::Result<Option<i64>> {
     transaction.execute(
-        "INSERT INTO boots (boot_us, class, settled) VALUES (?1, ?2, ?3) \
-         ON CONFLICT (boot_us) DO UPDATE SET class = excluded.class, settled = excluded.settled",
-        params![
-            boot.micros(),
-            verdict.map(|verdict| verdict.class.as_str()),
-            settled
-        ],
+        "INSERT INTO boots (boot_us, settled) VALUES (?1, ?2) \
+         ON CONFLICT (boot_us) DO UPDATE SET settled = excluded.settled",
+        params![boot.micros(), settled],
     )?;
     let origin = format!("boot:{}", boot.micros());
     let Some(verdict) = verdict.filter(|verdict| verdict.class != IncidentClass::CleanShutdown)
@@ -998,7 +959,7 @@ fn save_boot(
     let session_end = ended.minus(Duration::from_micros(1));
     let snapshot = session_snapshot(transaction, session_end)?;
     let samples_until = ring
-        .filter(|end| end.stop == RecordingStop::Unclean)
+        .filter(|end| matches!(end, SessionEnd::Unclean { .. }))
         .and(verdict.last_alive)
         .map(UtcMicros::micros);
     let count = i64::try_from(verdict.related.len())
@@ -1051,13 +1012,13 @@ fn save_boot(
 
 /// The incident for a recorder session that stopped without its marker at `last` while the
 /// Windows session that started at `boot` kept running, found when the recorder started again
-/// at `now`.
+/// at `now`. Returns its row when this pass made it, not when an earlier one did.
 fn recorder_stopped(
     transaction: &Transaction<'_>,
     last: UtcMicros,
     boot: UtcMicros,
     now: UtcMicros,
-) -> rusqlite::Result<i64> {
+) -> rusqlite::Result<Option<i64>> {
     let gap = now.since(last);
     let reasons = [
         format!(
@@ -1072,7 +1033,7 @@ fn recorder_stopped(
         format!("the recorder started again {} later", Span(gap)),
     ];
     let snapshot = session_snapshot(transaction, last)?;
-    transaction.execute(
+    let inserted = transaction.execute(
         "INSERT INTO incidents (class, first_us, last_us, count, summary, search, grouping_key, \
          reasons, origin, gap_us, snapshot_id, samples_until_us) \
          VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?2) ON CONFLICT (origin) DO NOTHING",
@@ -1089,11 +1050,7 @@ fn recorder_stopped(
             snapshot
         ],
     )?;
-    transaction.query_row(
-        "SELECT id FROM incidents WHERE origin = ?1",
-        params![format!("recorder:{}", last.micros())],
-        |row| row.get(0),
-    )
+    Ok((inserted > 0).then(|| transaction.last_insert_rowid()))
 }
 
 fn load_snapshot(connection: &Connection, id: i64) -> rusqlite::Result<SystemSnapshot> {
@@ -1179,13 +1136,14 @@ fn load_samples(connection: &Connection, incident: i64) -> rusqlite::Result<Samp
     Ok(row.unwrap_or_default())
 }
 
-/// `frames` as the store keeps them: per frame its sequence number, session, monotonic and
-/// wall-clock time and reading count, then each reading's channel, value and age.
+/// `frames` as the store keeps them: per frame its session, then the frame as the ring writes
+/// it: sequence number, monotonic and wall-clock time and reading count, then each reading's
+/// channel, value and age.
 fn encode_frames(frames: &[SampleFrame]) -> Vec<u8> {
     let mut sink = ByteSink::default();
     for frame in frames {
-        sink.u64(frame.seq);
         sink.u32(frame.session);
+        sink.u64(frame.seq);
         sink.u64(frame.sample.mono.nanos());
         sink.i64(frame.sample.utc.micros());
         sink.u16(u16::try_from(frame.sample.readings.len()).unwrap_or(u16::MAX));
@@ -1203,35 +1161,13 @@ fn decode_frames(bytes: &[u8]) -> Vec<SampleFrame> {
     let mut cursor = ByteCursor::new(bytes);
     let mut frames = Vec::new();
     while cursor.position() < bytes.len() {
-        let Some(frame) = decode_frame(&mut cursor) else {
+        let Some(frame) = cursor
+            .u32()
+            .and_then(|session| ring::decode_frame(&mut cursor, session))
+        else {
             break;
         };
         frames.push(frame);
     }
     frames
-}
-
-fn decode_frame(cursor: &mut ByteCursor<'_>) -> Option<SampleFrame> {
-    let seq = cursor.u64()?;
-    let session = cursor.u32()?;
-    let mono = MonoNanos::from_nanos(cursor.u64()?);
-    let utc = UtcMicros::from_micros(cursor.i64()?);
-    let count = cursor.u16()?;
-    let mut readings = Vec::with_capacity(usize::from(count));
-    for _ in 0..count {
-        readings.push(SampleReading {
-            channel: ChannelId::from_raw(cursor.u32()?),
-            value: cursor.f32()?,
-            age_ms: cursor.u32()?,
-        });
-    }
-    Some(SampleFrame {
-        seq,
-        session,
-        sample: Sample {
-            mono,
-            utc,
-            readings,
-        },
-    })
 }

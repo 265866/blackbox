@@ -24,7 +24,7 @@ mod system_snapshot;
 #[cfg(test)]
 mod tests;
 
-pub use boot_evidence::{BootEvidence, RecordingEnd, RecordingStop};
+pub use boot_evidence::BootEvidence;
 pub use boot_verdict::{BootVerdict, LONGEST_FREEZE, SUDDEN_GAP};
 pub use capture_query::CaptureQuery;
 pub use captured_event::CapturedEvent;
@@ -34,7 +34,9 @@ pub use incident_class::IncidentClass;
 pub use incident_report::{IncidentList, IncidentReport};
 pub use memory_module::MemoryModule;
 pub use span::Span;
-pub use store::{BootPass, REPEAT_WINDOW, RETENTION, SAMPLE_WINDOW, SETTLE, Store, StoreAccess};
+pub use store::{
+    BootPass, REPEAT_WINDOW, RETENTION, RING_REACH, SAMPLE_WINDOW, SETTLE, Store, StoreAccess,
+};
 pub use store_error::StoreError;
 pub use stored_event::StoredEvent;
 pub use system_snapshot::{CPU_MICROCODE, CPU_SIGNATURE, SnapshotChange, SystemSnapshot};

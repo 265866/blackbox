@@ -1,3 +1,5 @@
+use rusqlite::ffi::SQLITE_READONLY_ROLLBACK;
+
 /// Why the incident database couldn't do what was asked.
 #[must_use]
 #[derive(Debug, thiserror::Error)]
@@ -10,7 +12,7 @@ pub enum StoreError {
         /// `SQLite`'s error.
         source: rusqlite::Error,
     },
-    /// The database was written by a newer blackbox, whose schema this one doesn't know.
+    /// The database has a schema this blackbox doesn't know, as one a newer blackbox wrote.
     #[error(
         "the incident database has schema version {found}, newer than the {supported} this \
          blackbox knows; use a newer blackbox"
@@ -21,18 +23,14 @@ pub enum StoreError {
         /// The newest version this build knows.
         supported: i64,
     },
-    /// A reader found a database whose schema the recorder hasn't upgraded yet.
+    /// A reader found the journal of a write the recorder didn't finish, which only a writer can
+    /// roll back.
     #[error(
-        "the incident database has schema version {found}, older than {supported}; start the \
-         recorder once to upgrade it"
+        "the recorder stopped mid-write; start it (or the service) to recover the incident \
+         database"
     )]
-    OlderSchema {
-        /// The database's version.
-        found: i64,
-        /// The version this build reads.
-        supported: i64,
-    },
-    /// A reader found no database.
+    Interrupted,
+    /// A reader found no database, or one the recorder hasn't created the schema in.
     #[error("there is no incident database at {path}; the service or `blackbox run` creates it")]
     Missing {
         /// Where it was looked for.
@@ -51,6 +49,11 @@ pub enum StoreError {
 impl StoreError {
     /// An error of `SQLite` while doing `action`.
     pub(crate) fn sqlite(action: &'static str) -> impl Fn(rusqlite::Error) -> Self {
-        move |source| Self::Sqlite { action, source }
+        move |source| match source.sqlite_error() {
+            Some(error) if error.extended_code.get() == SQLITE_READONLY_ROLLBACK => {
+                Self::Interrupted
+            }
+            _ => Self::Sqlite { action, source },
+        }
     }
 }

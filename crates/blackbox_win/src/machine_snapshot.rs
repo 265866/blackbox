@@ -29,7 +29,16 @@ const VERSION_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
 const DISPLAY_CLASS_KEY: &str =
     r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
 
-/// How many display adapter subkeys and physical drives are looked at.
+/// The device class key of storage controllers (`SCSIAdapter`), laid out as the display one.
+const STORAGE_CLASS_KEY: &str =
+    r"SYSTEM\CurrentControlSet\Control\Class\{4d36e97b-e325-11ce-bfc1-08002be10318}";
+
+/// The device class key of IDE and SATA controllers (`HDC`), where AHCI and vendor SATA drivers
+/// are, laid out as the display one.
+const DISK_CONTROLLER_CLASS_KEY: &str =
+    r"SYSTEM\CurrentControlSet\Control\Class\{4d36e96a-e325-11ce-bfc1-08002be10318}";
+
+/// How many adapter subkeys and physical drives are looked at.
 const MAX_DEVICES: u32 = 32;
 
 /// The `RSMB` firmware table provider: the raw SMBIOS table.
@@ -48,15 +57,17 @@ pub fn boot_time(now: UtcMicros) -> UtcMicros {
 /// What the machine is now, read without a driver or elevation: the processor's name,
 /// signature and loaded microcode revision from the registry; the firmware, board and Windows
 /// version from the registry; each memory module from the SMBIOS table; each display adapter's
-/// driver from its device class key; and each drive's model and firmware from its device
-/// descriptor. A value that can't be read is left out.
+/// and storage controller's driver from its device class key; and each internal drive's model
+/// and firmware from its device descriptor. A value that can't be read is left out.
 #[must_use]
 pub fn take_system_snapshot(now: UtcMicros) -> SystemSnapshot {
     let mut snapshot = SystemSnapshot::new(now, Some(boot_time(now)));
     processor(&mut snapshot);
     firmware(&mut snapshot);
     memory(&mut snapshot);
-    display_adapters(&mut snapshot);
+    adapters(&mut snapshot, DISPLAY_CLASS_KEY, "gpu");
+    adapters(&mut snapshot, STORAGE_CLASS_KEY, "storage");
+    adapters(&mut snapshot, DISK_CONTROLLER_CLASS_KEY, "storage.hdc");
     drives(&mut snapshot);
     windows(&mut snapshot);
     snapshot
@@ -129,22 +140,26 @@ fn memory(snapshot: &mut SystemSnapshot) {
     }
 }
 
-fn display_adapters(snapshot: &mut SystemSnapshot) {
+/// Each adapter of the device class at `class_key`: its name, driver version and date, under
+/// keys that start with `prefix`.
+fn adapters(snapshot: &mut SystemSnapshot, class_key: &str, prefix: &str) {
     for index in 0..MAX_DEVICES {
-        let key = format!(r"{DISPLAY_CLASS_KEY}\{index:04}");
+        let key = format!(r"{class_key}\{index:04}");
         let Some(name) = registry_string(&key, "DriverDesc") else {
             continue;
         };
-        snapshot.set(&format!("gpu.{index:04}.name"), &name);
+        snapshot.set(&format!("{prefix}.{index:04}.name"), &name);
         if let Some(version) = registry_string(&key, "DriverVersion") {
-            snapshot.set(&format!("gpu.{index:04}.driver"), &version);
+            snapshot.set(&format!("{prefix}.{index:04}.driver"), &version);
         }
         if let Some(date) = registry_string(&key, "DriverDate") {
-            snapshot.set(&format!("gpu.{index:04}.driver_date"), &date);
+            snapshot.set(&format!("{prefix}.{index:04}.driver_date"), &date);
         }
     }
 }
 
+/// Each internal drive's model and firmware. A USB drive or a virtual disk comes and goes, and
+/// takes a drive number another drive had, so it is left out.
 fn drives(snapshot: &mut SystemSnapshot) {
     use std::os::windows::fs::OpenOptionsExt as _;
 
@@ -156,7 +171,8 @@ fn drives(snapshot: &mut SystemSnapshot) {
         else {
             continue;
         };
-        let Some(identity) = nvme_source::identity(&file) else {
+        let Some(identity) = nvme_source::identity(&file).filter(|identity| !identity.external)
+        else {
             continue;
         };
         if let Some(product) = identity.product {

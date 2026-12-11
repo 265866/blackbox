@@ -139,7 +139,14 @@ impl EventSubscription {
         // signals are owned by values borrowed here.
         let result = unsafe { WaitForMultipleObjects(count, handles.as_ptr(), 0, millis) };
         match result {
-            WAIT_OBJECT_0 | WAIT_FAILED => SubscriptionWake::Stop,
+            WAIT_OBJECT_0 => SubscriptionWake::Stop,
+            WAIT_FAILED => {
+                tracing::error!(
+                    error = %WinError::last("WaitForMultipleObjects"),
+                    "waiting for events failed; event capture stops"
+                );
+                SubscriptionWake::Stop
+            }
             WAIT_TIMEOUT => SubscriptionWake::Timeout,
             _ => SubscriptionWake::Events,
         }

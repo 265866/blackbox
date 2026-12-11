@@ -1,11 +1,13 @@
 use std::time::Duration;
 
 use crate::decode::{BugCheck, EventRecord, Fingerprint};
-use crate::incidents::boot_evidence::{BootEvidence, RecordingStop};
+use crate::incidents::boot_evidence::BootEvidence;
 use crate::incidents::event_kind::EventKind;
 use crate::incidents::incident_class::IncidentClass;
 use crate::incidents::span::Span;
+use crate::incidents::store::SETTLE;
 use crate::incidents::stored_event::StoredEvent;
+use crate::ring::SessionEnd;
 use crate::utc_micros::{UtcMicros, UtcOffset};
 
 /// The longest a session can have been silent before its boot for the end to count as sudden.
@@ -52,34 +54,39 @@ impl BootVerdict {
     /// How the session before `evidence.boot` ended, or `None` when nothing says either way, as
     /// for the oldest boot in a log that has lost the events before it.
     ///
-    /// The tree, in order: no sign of an unexpected end, and a sign of a clean one, is a clean
-    /// shutdown. Otherwise a bug check code from Kernel-Power 41, `BugCheck` 1001 or a queued
-    /// `BlueScreen` report decides between the crash key (`0xE2`), the power button bug check
-    /// (`0x1C8`), and a bug check with or without its dump (volmgr 161 or 46 say the dump
-    /// failed; volmgr 162, `BugCheck` 1001 or the report say it was written). Without a code,
-    /// Kernel-Power 86 means a thermal shutdown, and a power button timestamp or long press in
-    /// Kernel-Power 41 a held power button. What is left stopped with no word from Windows:
-    /// the gap from the last sign of life to the boot tells a sudden reset or power loss
-    /// ([`SUDDEN_GAP`] or less) from a freeze ended by a reset (up to [`LONGEST_FREEZE`]).
+    /// The tree, in order: Kernel-Power 86 before the boot or in its first minutes, where
+    /// Windows logs it after a critical shutdown, is a thermal shutdown. No sign of an
+    /// unexpected end, and a sign of a clean one, is a clean shutdown. Otherwise a bug check
+    /// code from Kernel-Power 41 or `BugCheck` 1001 decides between the crash key (`0xE2`), the
+    /// power button bug check (`0x1C8`), and a bug check with or without its dump (volmgr 162
+    /// says it was written, over a volmgr 46 or 161 that says it failed, which `BugCheck` 1001
+    /// alone doesn't outweigh). Without a code, a power button timestamp or long press in
+    /// Kernel-Power 41 is a held power button.
+    /// What is left stopped with no word from Windows: the gap from the last sign of life to
+    /// the boot tells a sudden reset or power loss ([`SUDDEN_GAP`] or less) from a session that
+    /// went silent and was then reset or lost power (up to [`LONGEST_FREEZE`]).
+    /// A `BlueScreen` report is no evidence: Windows Error Reporting logs a queued one again for
+    /// months, so one after a boot can be from an older crash.
     #[must_use]
     pub fn classify(evidence: &BootEvidence<'_>) -> Option<Self> {
         let mut tree = Tree::new(evidence);
         let unexpected = tree.unexpected();
-        if !unexpected {
-            return tree.clean();
-        }
-        let verdict = if let Some(bug_check) = tree.bug_check() {
-            tree.bug_check_end(bug_check)
-        } else if let Some(thermal) = tree.before(EventKind::ThermalShutdown) {
+        if let Some(thermal) = tree.thermal() {
             tree.related.push(thermal.id);
             tree.reasons.push(format!(
                 "Kernel-Power 86 at {}: Windows shut down for a critical thermal event",
                 utc_text(thermal.record.time)
             ));
-            tree.finish(
+            return Some(tree.finish(
                 IncidentClass::ThermalShutdown,
                 "Windows shut down for a critical thermal event the firmware reported".to_owned(),
-            )
+            ));
+        }
+        if !unexpected {
+            return tree.clean();
+        }
+        let verdict = if let Some(bug_check) = tree.bug_check() {
+            tree.bug_check_end(bug_check)
         } else if let Some(button) = tree.power_button() {
             tree.button_end(button)
         } else {
@@ -134,6 +141,19 @@ impl<'events> Tree<'events> {
             .find(|event| event.kind == kind)
     }
 
+    /// The Kernel-Power 86 that tells how the session ended: one late in it, or one in the boot's
+    /// first minutes, where Windows logs it after a critical shutdown. One in the session's own
+    /// first [`SETTLE`] is about the session before it.
+    fn thermal(&self) -> Option<&'events StoredEvent> {
+        let started = self.before(EventKind::KernelStarted);
+        self.before(EventKind::ThermalShutdown)
+            .filter(|thermal| {
+                started
+                    .is_none_or(|started| thermal.record.time >= started.record.time.plus(SETTLE))
+            })
+            .or_else(|| self.after(EventKind::ThermalShutdown))
+    }
+
     /// Whether anything says the session ended unexpectedly, noting what does.
     fn unexpected(&mut self) -> bool {
         let mut unexpected = false;
@@ -168,8 +188,7 @@ impl<'events> Tree<'events> {
         }
         if !unexpected
             && self.clean_sign().is_none()
-            && let Some(recording) = self.evidence.recording
-            && recording.stop == RecordingStop::Unclean
+            && let Some(SessionEnd::Unclean { .. }) = self.evidence.recording
         {
             self.reasons.push(
                 "Windows logged nothing about how the session ended, and the recorder stopped \
@@ -203,9 +222,7 @@ impl<'events> Tree<'events> {
     fn clean(mut self) -> Option<BootVerdict> {
         let sign = self.clean_sign()?;
         self.reasons.push(sign);
-        if let Some(recording) = self.evidence.recording
-            && recording.stop == RecordingStop::Unclean
-        {
+        if let Some(SessionEnd::Unclean { .. }) = self.evidence.recording {
             self.reasons.push(
                 "the recorder stopped without its clean-shutdown marker, but Windows shut down \
                  cleanly, so the recorder was stopped first"
@@ -218,8 +235,8 @@ impl<'events> Tree<'events> {
         ))
     }
 
-    /// The bug check before the boot, from the first of Kernel-Power 41, `BugCheck` 1001 and a
-    /// queued `BlueScreen` report that has one.
+    /// The bug check before the boot, from the first of Kernel-Power 41 and `BugCheck` 1001
+    /// that has one.
     fn bug_check(&mut self) -> Option<BugCheckSeen<'events>> {
         if let Some(restart) = self.restart
             && let Some(bug_check) = BugCheck::from_kernel_power(&restart.record)
@@ -229,32 +246,20 @@ impl<'events> Tree<'events> {
                 event: restart,
             });
         }
-        if let Some(event) = self.after(EventKind::BugCheck)
-            && let Some(bug_check) = event
-                .record
-                .field("param1")
-                .and_then(BugCheck::from_wer_text)
-        {
-            return Some(BugCheckSeen {
-                code: bug_check.code,
-                event,
-            });
-        }
-        let report = self.after(EventKind::BugCheckReport)?;
-        let code = report.record.field("P1")?.trim();
+        let event = self.after(EventKind::BugCheck)?;
+        let bug_check = BugCheck::from_wer_text(event.record.field("param1")?)?;
         Some(BugCheckSeen {
-            code: u32::from_str_radix(code, 16).ok()?,
-            event: report,
+            code: bug_check.code,
+            event,
         })
     }
 
     fn bug_check_end(mut self, seen: BugCheckSeen<'events>) -> BootVerdict {
         let bug_check = self.after(EventKind::BugCheck);
-        let report = self.after(EventKind::BugCheckReport);
         let written = self.after(EventKind::DumpWritten);
         let failed = self.after(EventKind::DumpFailed);
         let mut fingerprint_source = seen.event;
-        for event in [bug_check, report, written, failed].into_iter().flatten() {
+        for event in [bug_check, written, failed].into_iter().flatten() {
             self.related.push(event.id);
         }
         if let Some(event) = bug_check {
@@ -283,6 +288,11 @@ impl<'events> Tree<'events> {
                 );
                 IncidentClass::PowerButtonBugCheck
             }
+            _ if written.is_some() => {
+                self.reasons
+                    .push("volmgr 162: the crash dump was written".to_owned());
+                IncidentClass::BugCheckWithDump
+            }
             _ if failed.is_some() => {
                 self.reasons.push(format!(
                     "volmgr {}: the crash dump couldn't be written",
@@ -290,21 +300,14 @@ impl<'events> Tree<'events> {
                 ));
                 IncidentClass::BugCheckWithoutDump
             }
-            _ if written.is_some() || bug_check.is_some() || report.is_some() => {
-                self.reasons.push(
-                    if written.is_some() {
-                        "volmgr 162: the crash dump was written"
-                    } else {
-                        "Windows reported the bug check with its dump"
-                    }
-                    .to_owned(),
-                );
+            _ if bug_check.is_some() => {
+                self.reasons
+                    .push("Windows reported the bug check with its dump".to_owned());
                 IncidentClass::BugCheckWithDump
             }
             _ => {
-                self.reasons.push(
-                    "no volmgr 162, BugCheck 1001 or report says a dump was written".to_owned(),
-                );
+                self.reasons
+                    .push("no volmgr 162 or BugCheck 1001 says a dump was written".to_owned());
                 IncidentClass::BugCheckWithoutDump
             }
         };
@@ -374,7 +377,7 @@ impl<'events> Tree<'events> {
     }
 
     /// A session that stopped with no bug check, button press or thermal event: the gap from the
-    /// last sign of life to the boot decides between a sudden stop and a freeze.
+    /// last sign of life to the boot decides between a sudden stop and a silence before it.
     fn silent_end(mut self) -> BootVerdict {
         if self.restart.is_some() {
             self.reasons
@@ -386,11 +389,12 @@ impl<'events> Tree<'events> {
             Some(gap) if gap > SUDDEN_GAP + slack && gap <= LONGEST_FREEZE + slack => {
                 self.reasons.push(format!(
                     "{} passed between the last sign of life and the boot, longer than a \
-                     restart takes ({}), so the machine hung before it was reset or turned off",
+                     restart takes ({}): the machine went silent, then was reset, or lost power \
+                     and was switched back on, which Windows can't tell apart",
                     Span(gap),
                     Span(SUDDEN_GAP + slack)
                 ));
-                IncidentClass::FreezeThenReset
+                IncidentClass::SilentThenReset
             }
             Some(gap) if gap > LONGEST_FREEZE + slack => {
                 self.reasons.push(format!(
@@ -417,21 +421,23 @@ impl<'events> Tree<'events> {
                 IncidentClass::HardResetOrPowerLoss
             }
         };
-        if self.restart.is_some_and(|restart| {
+        let asleep = self.restart.is_some_and(|restart| {
             restart
                 .record
                 .field("SleepInProgress")
                 .is_some_and(|value| !matches!(value.trim(), "" | "0"))
-        }) {
+        });
+        if asleep {
             self.reasons.push(
-                "Kernel-Power 41: SleepInProgress is set, so it was going to sleep or waking"
+                "Kernel-Power 41: SleepInProgress is set, so it was going to sleep or waking, \
+                 and the gap includes time asleep"
                     .to_owned(),
             );
         }
-        let summary = match (class, gap) {
-            (IncidentClass::FreezeThenReset, Some(gap)) => format!(
-                "Froze, then was reset or turned off: silent for {} before Windows started \
-                 again, with no bug check or button press",
+        let mut summary = match (class, gap) {
+            (IncidentClass::SilentThenReset, Some(gap)) => format!(
+                "Went silent, then was reset or lost power and was switched back on: silent for \
+                 {} before Windows started again, with no bug check or button press",
                 Span(gap)
             ),
             (_, Some(gap)) => format!(
@@ -440,6 +446,9 @@ impl<'events> Tree<'events> {
             ),
             _ => "Stopped with no bug check or button press".to_owned(),
         };
+        if asleep && gap.is_some() {
+            summary.push_str("; the gap includes time asleep");
+        }
         let fingerprint = self.restart.map(|restart| restart.fingerprint.clone());
         let mut verdict = self.finish(class, summary);
         if let Some(fingerprint) = fingerprint {
@@ -470,14 +479,10 @@ impl<'events> Tree<'events> {
     /// Takes the session's last sign of life from the recorder's newest sample when the
     /// recorder stopped without its marker, and says whether it did.
     fn alive_from_recording(&mut self) -> bool {
-        let Some(recording) = self.evidence.recording else {
-            return false;
-        };
-        let Some(last) = recording.last_sample else {
-            return false;
-        };
-        match recording.stop {
-            RecordingStop::Unclean => {
+        match self.evidence.recording {
+            Some(SessionEnd::Unclean {
+                last_alive: Some(last),
+            }) => {
                 self.reasons.push(format!(
                     "the recorder's newest durable sample is from {}, {} before the boot, with \
                      no clean-shutdown marker",
@@ -487,13 +492,14 @@ impl<'events> Tree<'events> {
                 self.last_alive = Some(last);
                 true
             }
-            RecordingStop::Clean => {
+            Some(SessionEnd::Clean { at }) => {
                 self.reasons.push(format!(
                     "the recorder had stopped cleanly at {}, before the end",
-                    utc_text(last)
+                    utc_text(at)
                 ));
                 false
             }
+            Some(SessionEnd::Unclean { last_alive: None }) | None => false,
         }
     }
 
@@ -504,10 +510,7 @@ impl<'events> Tree<'events> {
         let from = end.minus(RELATED_BEFORE_END);
         for event in self.evidence.before {
             let failure = IncidentClass::of_live_event(event.kind, event.record.level).is_some()
-                || matches!(
-                    event.kind,
-                    EventKind::DeviceRemoved | EventKind::ThermalShutdown
-                );
+                || event.kind == EventKind::ThermalShutdown;
             if failure && (from..=end).contains(&event.record.time) {
                 self.related.push(event.id);
             }

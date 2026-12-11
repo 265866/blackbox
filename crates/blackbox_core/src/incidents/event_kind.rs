@@ -11,12 +11,8 @@ pub enum EventKind {
     UnexpectedRestart,
     /// Kernel-Power 86: Windows shut down for a critical thermal event (ACPI `_CRT`).
     ThermalShutdown,
-    /// Kernel-Power 109: the kernel started a shutdown transition.
-    ShutdownTransition,
     /// `EventLog` 6008: the previous shutdown was unexpected, with its last-alive time.
     DirtyShutdown,
-    /// `EventLog` 6005: the event log service started, at boot.
-    LogStarted,
     /// `EventLog` 6006: the event log service stopped, at a clean shutdown.
     LogStopped,
     /// Kernel-General 12: the operating system started, with the kernel's start time.
@@ -40,7 +36,7 @@ pub enum EventKind {
     KernelLiveDump,
     /// Display 4101 or any `nvlddmkm` event: the display driver reported an error or a reset.
     DisplayDriver,
-    /// A disk 7, 51 or 153, a storage miniport's 11 or 129, or an Ntfs 55, 98 or 140 event.
+    /// A disk 7, 51, 153 or 154, a storage miniport's 11 or 129, or an Ntfs 55, 98 or 140 event.
     Storage,
     /// Application Error 1000: a program crashed.
     AppCrash,
@@ -48,8 +44,6 @@ pub enum EventKind {
     AppHang,
     /// Resource-Exhaustion-Detector 2004: Windows ran low on virtual memory.
     ResourceExhaustion,
-    /// Kernel Plug and Play 1010: a device was surprise removed as missing on the bus.
-    DeviceRemoved,
     /// Kernel Plug and Play 1011: a device was surprise removed as failing.
     DeviceFailed,
 }
@@ -57,32 +51,6 @@ pub enum EventKind {
 /// The Kernel Plug and Play provider, matched without regard to case as the event log matches
 /// names; Windows writes it with a capital P at each end.
 const KERNEL_PLUG_AND_PLAY: &str = "microsoft-windows-kernel-pnp";
-
-/// Every kind, for parsing the store's text back.
-const ALL: [EventKind; 22] = [
-    EventKind::UnexpectedRestart,
-    EventKind::ThermalShutdown,
-    EventKind::ShutdownTransition,
-    EventKind::DirtyShutdown,
-    EventKind::LogStarted,
-    EventKind::LogStopped,
-    EventKind::KernelStarted,
-    EventKind::KernelStopped,
-    EventKind::BootStatus,
-    EventKind::BugCheck,
-    EventKind::BugCheckReport,
-    EventKind::DumpWritten,
-    EventKind::DumpFailed,
-    EventKind::HardwareError,
-    EventKind::KernelLiveDump,
-    EventKind::DisplayDriver,
-    EventKind::Storage,
-    EventKind::AppCrash,
-    EventKind::AppHang,
-    EventKind::ResourceExhaustion,
-    EventKind::DeviceRemoved,
-    EventKind::DeviceFailed,
-];
 
 impl EventKind {
     /// The kind of `event`, or `None` for an event the recorder doesn't capture.
@@ -93,11 +61,9 @@ impl EventKind {
             "Microsoft-Windows-Kernel-Power" => match id {
                 41 => Self::UnexpectedRestart,
                 86 => Self::ThermalShutdown,
-                109 => Self::ShutdownTransition,
                 _ => return None,
             },
             "EventLog" => match id {
-                6005 => Self::LogStarted,
                 6006 => Self::LogStopped,
                 6008 => Self::DirtyShutdown,
                 _ => return None,
@@ -122,7 +88,7 @@ impl EventKind {
             "Microsoft-Windows-WHEA-Logger" => Self::HardwareError,
             "Display" if id == 4101 => Self::DisplayDriver,
             "nvlddmkm" => Self::DisplayDriver,
-            "disk" if matches!(id, 7 | 51 | 153) => Self::Storage,
+            "disk" if matches!(id, 7 | 51 | 153 | 154) => Self::Storage,
             "stornvme" | "storahci" | "storport" if matches!(id, 11 | 129) => Self::Storage,
             "Microsoft-Windows-Ntfs" | "Ntfs" if matches!(id, 55 | 98 | 140) => Self::Storage,
             "Application Error" if id == 1000 => Self::AppCrash,
@@ -130,11 +96,9 @@ impl EventKind {
             "Microsoft-Windows-Resource-Exhaustion-Detector" if id == 2004 => {
                 Self::ResourceExhaustion
             }
-            provider if provider.eq_ignore_ascii_case(KERNEL_PLUG_AND_PLAY) => match id {
-                1010 => Self::DeviceRemoved,
-                1011 => Self::DeviceFailed,
-                _ => return None,
-            },
+            provider if provider.eq_ignore_ascii_case(KERNEL_PLUG_AND_PLAY) && id == 1011 => {
+                Self::DeviceFailed
+            }
             _ => return None,
         };
         Some(kind)
@@ -146,9 +110,7 @@ impl EventKind {
         match self {
             Self::UnexpectedRestart => "unexpected_restart",
             Self::ThermalShutdown => "thermal_shutdown",
-            Self::ShutdownTransition => "shutdown_transition",
             Self::DirtyShutdown => "dirty_shutdown",
-            Self::LogStarted => "log_started",
             Self::LogStopped => "log_stopped",
             Self::KernelStarted => "kernel_started",
             Self::KernelStopped => "kernel_stopped",
@@ -164,15 +126,8 @@ impl EventKind {
             Self::AppCrash => "app_crash",
             Self::AppHang => "app_hang",
             Self::ResourceExhaustion => "resource_exhaustion",
-            Self::DeviceRemoved => "device_removed",
             Self::DeviceFailed => "device_failed",
         }
-    }
-
-    /// The kind the store's name `text` stands for, or `None` for a name no version wrote.
-    #[must_use]
-    pub fn parse(text: &str) -> Option<Self> {
-        ALL.into_iter().find(|kind| kind.as_str() == text)
     }
 
     /// Whether the event tells how the Windows session before it ended. Windows logs these early
@@ -185,7 +140,6 @@ impl EventKind {
                 | Self::DirtyShutdown
                 | Self::BootStatus
                 | Self::BugCheck
-                | Self::BugCheckReport
                 | Self::DumpWritten
                 | Self::DumpFailed
         )
@@ -194,7 +148,7 @@ impl EventKind {
 
 #[cfg(test)]
 mod tests {
-    use super::{ALL, EventKind};
+    use super::EventKind;
     use crate::decode::{EventMessage, EventRecord};
 
     fn event(provider: &str, id: u32, fields: &str) -> EventRecord {
@@ -206,14 +160,6 @@ mod tests {
              <EventData>{fields}</EventData></Event>"
         );
         EventRecord::from_xml(&xml, EventMessage::Unavailable(String::new())).expect("an event")
-    }
-
-    #[test]
-    fn every_kind_survives_its_stored_name() {
-        for kind in ALL {
-            assert_eq!(EventKind::parse(kind.as_str()), Some(kind), "{kind:?}");
-        }
-        assert_eq!(EventKind::parse("no_such_kind"), None, "unknown names fail");
     }
 
     #[test]
@@ -251,6 +197,11 @@ mod tests {
             EventKind::of(&event("disk", 158, "")),
             None,
             "a duplicate disk signature is not a storage error"
+        );
+        assert_eq!(
+            EventKind::of(&event("disk", 154, "")),
+            Some(EventKind::Storage),
+            "an I/O that failed for a hardware error"
         );
     }
 

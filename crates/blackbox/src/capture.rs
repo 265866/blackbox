@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::error::Error;
 use std::mem;
 use std::path::{Path, PathBuf};
@@ -7,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use blackbox_core::decode::{EventMessage, EventRecord, NoMessages};
 use blackbox_core::incidents::{
-    BootPass, CaptureQuery, CapturedEvent, EventKind, PendingSamples, RecordingEnd, RecordingStop,
-    SAMPLE_WINDOW, SETTLE, Store, StoreAccess,
+    BootPass, CaptureQuery, CapturedEvent, EventKind, PendingSamples, RING_REACH, SAMPLE_WINDOW,
+    SETTLE, Store, StoreAccess,
 };
 use blackbox_core::{
     Catalog, Clock as _, RingSnapshot, SampleFrame, SessionEnd, SystemClock, UtcMicros,
@@ -18,8 +17,8 @@ use blackbox_win::{
     SystemMessages,
 };
 
-/// How many events one read takes from a subscription before the next is read, so a storm in
-/// one channel doesn't hold up the others or the stop.
+/// How many events one read takes from a subscription, so a storm is saved and the stop
+/// checked between reads.
 const BATCH: usize = 256;
 
 /// How often the thread wakes without new events: to finish a boot's verdict, copy samples and
@@ -29,15 +28,16 @@ const IDLE_WAKE: Duration = Duration::from_secs(60);
 /// How often it wakes while samples wait to be copied.
 const SAMPLE_WAKE: Duration = Duration::from_secs(5);
 
+/// How long it waits, after reading events a subscription's signal woke it for, before it reads
+/// again, so a storm commits about once a second rather than at every event.
+const READ_GAP: Duration = Duration::from_secs(1);
+
 /// How long a copy waits for the ring to hold the incident's time, which the recorder commits
 /// within a second.
 const RING_CATCH_UP: Duration = Duration::from_secs(10);
 
 /// The least time between two reads of the whole ring for sample copies.
 const RING_READ_GAP: Duration = Duration::from_secs(10);
-
-/// How far back the ring reaches; an older incident's samples are gone.
-const RING_REACH: Duration = Duration::from_mins(35);
 
 /// The most unsaved events kept for a retry while the database refuses writes. Events past it
 /// are read again from the saved bookmark when the recorder next starts.
@@ -68,7 +68,7 @@ pub(crate) struct CaptureStart {
 #[derive(Debug, Default)]
 pub(crate) struct PreviousRecording {
     /// How it ended.
-    pub(crate) end: Option<RecordingEnd>,
+    pub(crate) end: Option<SessionEnd>,
     /// Its channels.
     pub(crate) catalog: Option<Catalog>,
     /// Its samples of the minutes before it ended without its marker.
@@ -82,16 +82,6 @@ impl PreviousRecording {
         let Some(previous) = snapshot.last_session_end() else {
             return Self::default();
         };
-        let end = match previous.end {
-            SessionEnd::Clean { at } => RecordingEnd {
-                last_sample: Some(at),
-                stop: RecordingStop::Clean,
-            },
-            SessionEnd::Unclean { last_alive } => RecordingEnd {
-                last_sample: last_alive,
-                stop: RecordingStop::Unclean,
-            },
-        };
         let frames = match previous.end {
             SessionEnd::Unclean {
                 last_alive: Some(last),
@@ -99,7 +89,7 @@ impl PreviousRecording {
             SessionEnd::Clean { .. } | SessionEnd::Unclean { last_alive: None } => Vec::new(),
         };
         Self {
-            end: Some(end),
+            end: Some(previous.end),
             catalog: snapshot.catalog().cloned(),
             frames,
         }
@@ -150,7 +140,6 @@ struct Capture {
     messages: Option<SystemMessages>,
     clock: SystemClock,
     current_boot: UtcMicros,
-    reports_seen: HashSet<String>,
     last_ring_read: Option<Instant>,
     last_prune: Instant,
 }
@@ -168,14 +157,7 @@ struct Channel {
 
 impl Capture {
     fn open(start: &CaptureStart) -> Result<Self, Box<dyn Error>> {
-        let found = blackbox_win::prepare_database_file(&start.database, start.access)?;
-        if found == blackbox_win::Found::Replaced {
-            tracing::warn!(
-                path = %start.database.display(),
-                "the incident database or its journal was owned by someone other than SYSTEM, \
-                 TrustedInstaller or the Administrators group, so it was replaced"
-            );
-        }
+        blackbox_win::prepare_database_file(&start.database, start.access)?;
         let mut store = Store::open(&start.database, StoreAccess::Write)?;
         let clock = SystemClock::start();
         let now = clock.utc();
@@ -224,7 +206,6 @@ impl Capture {
             messages,
             clock,
             current_boot,
-            reports_seen: HashSet::new(),
             last_ring_read: None,
             last_prune: Instant::now(),
         })
@@ -232,17 +213,13 @@ impl Capture {
 
     fn run(&mut self, start: &CaptureStart) {
         let mut boot_pass_due = true;
+        let mut woke_for_events = false;
         loop {
             let boot_evidence = self.read_all(&start.stop);
             let now = self.clock.utc();
             let settling = now < self.current_boot.plus(SETTLE + IDLE_WAKE);
             if boot_pass_due || boot_evidence || settling {
-                let report = if boot_pass_due || boot_evidence {
-                    Report::Changes
-                } else {
-                    Report::Quiet
-                };
-                self.classify_boots(start.previous.end, now, report);
+                self.classify_boots(start.previous.end, now, boot_pass_due || boot_evidence);
                 boot_pass_due = false;
             }
             let waiting = self.copy_samples(start, now);
@@ -252,29 +229,31 @@ impl Capture {
                     tracing::warn!(%error, "old history couldn't be deleted");
                 }
             }
+            if woke_for_events && start.stop.wait_timeout(READ_GAP) {
+                return;
+            }
             let timeout = if waiting { SAMPLE_WAKE } else { IDLE_WAKE };
             let subscriptions: Vec<&EventSubscription> = self
                 .subscriptions
                 .iter()
                 .map(|channel| &channel.subscription)
                 .collect();
-            if EventSubscription::wait(&subscriptions, &start.stop, timeout)
-                == SubscriptionWake::Stop
-            {
-                return;
+            match EventSubscription::wait(&subscriptions, &start.stop, timeout) {
+                SubscriptionWake::Stop => return,
+                wake => woke_for_events = wake == SubscriptionWake::Events,
             }
         }
     }
 
-    /// Reads what every subscription has waiting into the database and groups it, and returns
-    /// whether any of it tells how a Windows session ended.
+    /// Reads what every subscription has waiting into the database and groups it, until each
+    /// reports no more, and returns whether any of it tells how a Windows session ended.
     fn read_all(&mut self, stop: &StopEvent) -> bool {
         let mut boot_evidence = false;
         for index in 0..self.subscriptions.len() {
             loop {
                 let read = self.read_batch(index);
                 boot_evidence |= self.save(index);
-                if read < BATCH || stop.wait_timeout(Duration::ZERO) {
+                if read == 0 || stop.wait_timeout(Duration::ZERO) {
                     break;
                 }
             }
@@ -289,7 +268,6 @@ impl Capture {
             store,
             subscriptions,
             messages,
-            reports_seen,
             ..
         } = self;
         let channel = &mut subscriptions[index];
@@ -305,13 +283,9 @@ impl Capture {
             }
         };
         for event in &batch {
-            if let Some(captured) = capture_one(
-                &mut channel.subscription,
-                event,
-                store,
-                messages.as_ref(),
-                reports_seen,
-            ) {
+            if let Some(captured) =
+                capture_one(&mut channel.subscription, event, store, messages.as_ref())
+            {
                 channel.unsaved.push(captured);
             }
             if let Err(error) = channel.subscription.mark_read(event) {
@@ -338,8 +312,8 @@ impl Capture {
         batch.len()
     }
 
-    /// Saves the unsaved events of the subscription at `index`, groups them into incidents,
-    /// and returns whether any tells how a Windows session ended.
+    /// Saves the unsaved events of the subscription at `index` with their incidents, and
+    /// returns whether any tells how a Windows session ended.
     fn save(&mut self, index: usize) -> bool {
         let channel = &mut self.subscriptions[index];
         if channel.unsaved.is_empty() && channel.bookmark.is_none() {
@@ -350,26 +324,21 @@ impl Capture {
             .unsaved
             .iter()
             .any(|event| event.kind.is_boot_evidence() || event.kind == EventKind::KernelStarted);
-        match self
-            .store
-            .insert_events(&name, &channel.unsaved, channel.bookmark.as_deref())
-        {
-            Ok(ids) => {
+        match self.store.insert_events(
+            &name,
+            &channel.unsaved,
+            channel.bookmark.as_deref(),
+            self.clock.utc(),
+        ) {
+            Ok(started) => {
                 channel.unsaved.clear();
                 channel.bookmark = None;
-                if !ids.is_empty() {
-                    tracing::debug!(channel = name, events = ids.len(), "captured events");
-                }
-                match self.store.group_live_events(&ids, self.clock.utc()) {
-                    Ok(started) if started.len() > 5 => {
-                        tracing::info!(incidents = started.len(), "new incidents");
+                if started.len() > 5 {
+                    tracing::info!(incidents = started.len(), "new incidents");
+                } else {
+                    for incident in started {
+                        tracing::info!(incident, "new incident");
                     }
-                    Ok(started) => {
-                        for incident in started {
-                            tracing::info!(incident, "new incident");
-                        }
-                    }
-                    Err(error) => tracing::warn!(%error, "events couldn't be grouped"),
                 }
                 boot_evidence
             }
@@ -384,14 +353,17 @@ impl Capture {
         }
     }
 
-    fn classify_boots(&mut self, recording: Option<RecordingEnd>, now: UtcMicros, report: Report) {
+    /// Classifies the boots not yet settled, and logs the incidents made or replaced when
+    /// `log_changes` is set: the first pass, or one after new evidence, not one that only lets
+    /// late evidence settle.
+    fn classify_boots(&mut self, recording: Option<SessionEnd>, now: UtcMicros, log_changes: bool) {
         let pass = BootPass {
             recording,
             current_boot: Some(self.current_boot),
             now,
         };
         match self.store.classify_boots(&pass) {
-            Ok(_) if report == Report::Quiet => {}
+            Ok(_) if !log_changes => {}
             Ok(changed) if changed.len() > 5 => {
                 tracing::info!(
                     incidents = changed.len(),
@@ -422,10 +394,10 @@ impl Capture {
         for PendingSamples { incident, until } in pending {
             let from = until.minus(SAMPLE_WINDOW);
             let previous = &start.previous;
-            let in_previous = previous
-                .end
-                .and_then(|end| end.last_sample)
-                .is_some_and(|last| until <= last && !previous.frames.is_empty());
+            let in_previous = matches!(
+                previous.end,
+                Some(SessionEnd::Unclean { last_alive: Some(last) }) if until <= last
+            ) && !previous.frames.is_empty();
             let copied = if in_previous {
                 let frames: Vec<SampleFrame> = previous
                     .frames
@@ -483,15 +455,6 @@ impl Capture {
     }
 }
 
-/// Whether a boot pass logs the incidents it made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Report {
-    /// Logs them: the first pass, or one after new evidence.
-    Changes,
-    /// Logs nothing: a pass that only lets late evidence settle.
-    Quiet,
-}
-
 /// Samples to store for an incident.
 #[derive(Debug, Default)]
 struct SampleCopy {
@@ -522,7 +485,6 @@ fn capture_one(
     event: &SubscribedEvent,
     store: &Store,
     messages: Option<&SystemMessages>,
-    reports_seen: &mut HashSet<String>,
 ) -> Option<CapturedEvent> {
     let xml = match &event.xml {
         Ok(xml) => xml.clone(),
@@ -538,15 +500,10 @@ fn capture_one(
             return None;
         }
     };
-    if let Some(report) = CapturedEvent::report_id_of(&record) {
-        if reports_seen.contains(report) {
-            return None;
-        }
-        let known = store.knows_report(report).unwrap_or(false);
-        reports_seen.insert(report.to_owned());
-        if known {
-            return None;
-        }
+    if let Some(report) = CapturedEvent::report_id_of(&record)
+        && store.knows_report(report).unwrap_or(false)
+    {
+        return None;
     }
     let provider = mem::take(&mut record.provider);
     record.message = subscription.message(event, &provider);

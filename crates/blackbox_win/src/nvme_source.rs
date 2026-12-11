@@ -8,7 +8,9 @@ use blackbox_core::{
     Channel, NVME_HEALTH_LOG_LEN, NvmeHealth, Source, SourceCadence, SourceError, SourceReport,
     SourceState,
 };
-use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+use windows_sys::Win32::Storage::FileSystem::{
+    BusTypeFileBackedVirtual, BusTypeUsb, FILE_SHARE_READ, FILE_SHARE_WRITE,
+};
 use windows_sys::Win32::Storage::Nvme::NVME_LOG_PAGE_HEALTH_INFO;
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{
@@ -239,6 +241,8 @@ pub(crate) struct DriveIdentity {
     pub(crate) product: Option<String>,
     /// The firmware revision.
     pub(crate) revision: Option<String>,
+    /// Whether it is on USB or is a virtual disk backed by a file, such as a mounted VHD.
+    pub(crate) external: bool,
 }
 
 /// The model and firmware revision of the drive open as `file`, which needs no access rights.
@@ -268,9 +272,12 @@ pub(crate) fn identity(file: &File) -> Option<DriveIdentity> {
         let value = String::from_utf8_lossy(&text[..end]).trim().to_owned();
         (!value.is_empty()).then_some(value)
     };
+    let bus = offset_of!(STORAGE_DEVICE_DESCRIPTOR, BusType);
+    let bus = i32::from_le_bytes(reply.get(bus..bus + 4)?.try_into().ok()?);
     Some(DriveIdentity {
         product: text_at(offset_of!(STORAGE_DEVICE_DESCRIPTOR, ProductIdOffset)),
         revision: text_at(offset_of!(STORAGE_DEVICE_DESCRIPTOR, ProductRevisionOffset)),
+        external: [BusTypeUsb, BusTypeFileBackedVirtual].contains(&bus),
     })
 }
 

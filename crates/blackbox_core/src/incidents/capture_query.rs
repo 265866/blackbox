@@ -22,9 +22,9 @@ impl CaptureQuery {
             channel: "System",
             xpath: "*[System[(Provider[@Name='Microsoft-Windows-WHEA-Logger']) or \
                     (Provider[@Name='Microsoft-Windows-Kernel-Power'] and \
-                    (EventID=41 or EventID=86 or EventID=109)) or \
+                    (EventID=41 or EventID=86)) or \
                     (Provider[@Name='EventLog'] and \
-                    (EventID=6005 or EventID=6006 or EventID=6008)) or \
+                    (EventID=6006 or EventID=6008)) or \
                     (Provider[@Name='Microsoft-Windows-Kernel-General'] and \
                     (EventID=12 or EventID=13)) or \
                     (Provider[@Name='Microsoft-Windows-Kernel-Boot'] and EventID=20) or \
@@ -33,7 +33,8 @@ impl CaptureQuery {
                     (Provider[@Name='volmgr'] and (EventID=46 or EventID=161 or EventID=162)) or \
                     (Provider[@Name='Display'] and EventID=4101) or \
                     (Provider[@Name='nvlddmkm']) or \
-                    (Provider[@Name='disk'] and (EventID=7 or EventID=51 or EventID=153)) or \
+                    (Provider[@Name='disk'] and (EventID=7 or EventID=51 or EventID=153 or \
+                    EventID=154)) or \
                     (Provider[@Name='stornvme' or @Name='storahci' or @Name='storport'] and \
                     (EventID=11 or EventID=129)) or \
                     (Provider[@Name='Microsoft-Windows-Ntfs' or @Name='Ntfs'] and \
@@ -51,8 +52,7 @@ impl CaptureQuery {
         },
         Self {
             channel: "microsoft-windows-kernel-pnp/device management",
-            xpath: "*[System[Provider[@Name='microsoft-windows-kernel-pnp'] and \
-                    (EventID=1010 or EventID=1011)]]",
+            xpath: "*[System[Provider[@Name='microsoft-windows-kernel-pnp'] and EventID=1011]]",
         },
     ];
 }

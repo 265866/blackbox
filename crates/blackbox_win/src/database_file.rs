@@ -50,6 +50,13 @@ pub fn prepare_database_file(path: &Path, access: FileAccess) -> io::Result<Foun
         io::Error::other,
     )?;
     let mut found = opened.found;
+    if found == Found::Replaced {
+        tracing::warn!(
+            path = %path.display(),
+            "the incident database was owned by someone other than SYSTEM, TrustedInstaller or \
+             the Administrators group, so it was replaced by an empty one"
+        );
+    }
     drop(opened.file);
     for suffix in SIDE_FILES {
         let side = side_file(path, suffix);

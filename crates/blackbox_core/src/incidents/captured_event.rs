@@ -50,9 +50,7 @@ impl CapturedEvent {
             EventKind::AppCrash => app_crash(&record),
             EventKind::AppHang => app_hang(&record),
             EventKind::ThermalShutdown
-            | EventKind::ShutdownTransition
             | EventKind::DirtyShutdown
-            | EventKind::LogStarted
             | EventKind::LogStopped
             | EventKind::KernelStarted
             | EventKind::KernelStopped
@@ -62,7 +60,6 @@ impl CapturedEvent {
             | EventKind::DisplayDriver
             | EventKind::Storage
             | EventKind::ResourceExhaustion
-            | EventKind::DeviceRemoved
             | EventKind::DeviceFailed => None,
         }
         .unwrap_or_else(|| generic(&record));

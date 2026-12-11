@@ -8,14 +8,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{env, fs, process};
 
+use rusqlite::{Connection, ffi};
+
 use crate::channel::{Channel, ChannelId, Prominence};
 use crate::decode::{EventMessage, EventRecord, NoMessages};
 use crate::incidents::{
-    BootPass, CapturedEvent, Incident, IncidentClass, IncidentReport, RecordingEnd, RecordingStop,
-    Store, StoreAccess, StoreError, SystemSnapshot,
+    BootPass, CapturedEvent, Incident, IncidentClass, IncidentReport, Store, StoreAccess,
+    StoreError, SystemSnapshot,
 };
 use crate::mono_nanos::MonoNanos;
-use crate::ring::Catalog;
+use crate::ring::{Catalog, SessionEnd};
 use crate::sample::{Sample, SampleFrame, SampleReading};
 use crate::unit::Unit;
 use crate::utc_micros::{UtcMicros, UtcOffset};
@@ -73,10 +75,14 @@ impl Fixture<'_> {
     }
 }
 
+/// When the tests' events are stored.
+const NOW: &str = "2026-12-01T13:00:00Z";
+
+/// Stores `fixtures` at [`NOW`] and returns the incidents they started.
 fn store_events(store: &mut Store, channel: &str, fixtures: &[Fixture<'_>]) -> Vec<i64> {
     let events: Vec<CapturedEvent> = fixtures.iter().map(Fixture::captured).collect();
     store
-        .insert_events(channel, &events, Some("<BookmarkList/>"))
+        .insert_events(channel, &events, Some("<BookmarkList/>"), at(NOW))
         .expect("events store")
 }
 
@@ -161,7 +167,7 @@ impl Timeline<'_> {
     }
 }
 
-fn pass(recording: Option<RecordingEnd>, now: &str) -> BootPass {
+fn pass(recording: Option<SessionEnd>, now: &str) -> BootPass {
     BootPass {
         recording,
         current_boot: Some(at(BOOT)),
@@ -170,7 +176,7 @@ fn pass(recording: Option<RecordingEnd>, now: &str) -> BootPass {
 }
 
 /// Classifies `timeline` an hour after the boot and returns the incidents.
-fn classify(test: &str, timeline: &Timeline<'_>, recording: Option<RecordingEnd>) -> Vec<Incident> {
+fn classify(test: &str, timeline: &Timeline<'_>, recording: Option<SessionEnd>) -> Vec<Incident> {
     let dir = scratch(test);
     let mut store = open(&dir);
     timeline.store(&mut store);
@@ -304,6 +310,32 @@ fn a_bug_check_whose_dump_failed_has_no_dump() {
 }
 
 #[test]
+fn a_written_dump_outweighs_a_dump_setup_failure() {
+    let fields = restart_fields(26, "0x9696", ZERO_RESTART, "false");
+    let dump_event = |id, record| Fixture {
+        provider: "volmgr",
+        id,
+        level: 2,
+        time: "2026-12-01T12:00:04.0000000Z",
+        record,
+        data: "<Data>\\Device\\HarddiskVolume3</Data>",
+    };
+    let incidents = classify(
+        "written-over-failed",
+        &Timeline {
+            before: &[],
+            after: &[restart(&fields), dump_event(46, 103), dump_event(162, 104)],
+        },
+        None,
+    );
+    assert_eq!(
+        incidents.first().map(|incident| incident.class),
+        Some(IncidentClass::BugCheckWithDump),
+        "volmgr 162 proves the dump was written: {incidents:?}"
+    );
+}
+
+#[test]
 fn the_crash_key_and_the_power_button_bug_check_are_named() {
     for (code, class) in [
         (0xe2, IncidentClass::ManualCrash),
@@ -351,6 +383,89 @@ fn a_critical_thermal_event_before_the_restart_is_a_thermal_shutdown() {
 }
 
 #[test]
+fn a_critical_thermal_event_logged_after_the_boot_is_a_thermal_shutdown() {
+    let fields = restart_fields(0, "0x0", ZERO_RESTART, "false");
+    let thermal = Fixture {
+        provider: "Microsoft-Windows-Kernel-Power",
+        id: 86,
+        level: 1,
+        time: "2026-12-01T12:00:10.0000000Z",
+        record: 106,
+        data: "<Data Name='ThermalZoneDeviceInstance'>\\_TZ.TZ00</Data>",
+    };
+    let stopped = |provider, id| Fixture {
+        provider,
+        id,
+        level: 4,
+        time: "2026-12-01T11:59:30.0000000Z",
+        record: 50,
+        data: "",
+    };
+    let cases = [
+        (
+            "kernel-stopped",
+            vec![stopped("Microsoft-Windows-Kernel-General", 13)],
+            vec![thermal],
+        ),
+        (
+            "log-stopped",
+            vec![stopped("EventLog", 6006)],
+            vec![thermal],
+        ),
+        ("nothing-else", vec![], vec![thermal]),
+        ("restart", vec![], vec![restart(&fields), thermal]),
+    ];
+    for (case, before, after) in cases {
+        let incidents = classify(
+            &format!("thermal-after-{case}"),
+            &Timeline {
+                before: &before,
+                after: &after,
+            },
+            None,
+        );
+        assert_eq!(
+            incidents.first().map(|incident| incident.class),
+            Some(IncidentClass::ThermalShutdown),
+            "{case}: {incidents:?}"
+        );
+    }
+}
+
+#[test]
+fn a_thermal_event_about_the_session_before_doesnt_end_the_next_one() {
+    let thermal = Fixture {
+        provider: "Microsoft-Windows-Kernel-Power",
+        id: 86,
+        level: 1,
+        time: "2026-12-01T08:00:10.0000000Z",
+        record: 2,
+        data: "<Data Name='ThermalZoneDeviceInstance'>\\_TZ.TZ00</Data>",
+    };
+    let stopped = Fixture {
+        provider: "Microsoft-Windows-Kernel-General",
+        id: 13,
+        level: 4,
+        time: "2026-12-01T11:59:30.0000000Z",
+        record: 50,
+        data: "",
+    };
+    let incidents = classify(
+        "thermal-previous",
+        &Timeline {
+            before: &[thermal, stopped],
+            after: &[],
+        },
+        None,
+    );
+    let [incident] = incidents.as_slice() else {
+        panic!("only the session the event is about: {incidents:?}");
+    };
+    assert_eq!(incident.class, IncidentClass::ThermalShutdown, "class");
+    assert_eq!(incident.boot, Some(at(PREVIOUS_BOOT)), "the first boot's");
+}
+
+#[test]
 fn a_power_button_timestamp_is_a_held_button_at_that_time() {
     let fields = restart_fields(0, "0x0", "134399328753453568", "false");
     let incidents = classify(
@@ -377,7 +492,7 @@ fn a_power_button_timestamp_is_a_held_button_at_that_time() {
 }
 
 #[test]
-fn the_gap_from_the_last_sign_of_life_tells_a_sudden_stop_from_a_freeze() {
+fn the_gap_from_the_last_sign_of_life_tells_a_sudden_stop_from_a_silence() {
     let fields = restart_fields(0, "0x0", ZERO_RESTART, "false");
     let cases = [
         (
@@ -387,7 +502,7 @@ fn the_gap_from_the_last_sign_of_life_tells_a_sudden_stop_from_a_freeze() {
         ),
         (
             dirty_binary(2026, 12, 1, 11, 54),
-            IncidentClass::FreezeThenReset,
+            IncidentClass::SilentThenReset,
             "six minutes",
         ),
         (
@@ -417,15 +532,97 @@ fn the_gap_from_the_last_sign_of_life_tells_a_sudden_stop_from_a_freeze() {
         let incident = incidents.first().expect("an incident");
         assert_eq!(incident.class, class, "{case}: {:?}", incident.reasons);
         assert!(incident.gap.is_some(), "{case}: the gap is recorded");
+        if class == IncidentClass::SilentThenReset {
+            assert!(
+                incident
+                    .summary
+                    .starts_with("Went silent, then was reset or lost power and was switched"),
+                "{case}: a silence can't be told from a power loss: {}",
+                incident.summary
+            );
+        }
     }
+}
+
+/// `EventLog` 6008 six minutes after the last-alive stamp, logged early in the boot.
+fn dirty_six_minutes() -> String {
+    format!(
+        "<Data>11:54:00 AM</Data><Binary>{}</Binary>",
+        dirty_binary(2026, 12, 1, 11, 54)
+    )
+}
+
+fn dirty(data: &str) -> Fixture<'_> {
+    Fixture {
+        provider: "EventLog",
+        id: 6008,
+        level: 2,
+        time: "2026-12-01T12:00:30.0000000Z",
+        record: 105,
+        data,
+    }
+}
+
+#[test]
+fn a_re_logged_blue_screen_report_is_no_bug_check() {
+    let fields = restart_fields(0, "0x0", ZERO_RESTART, "false");
+    let data = dirty_six_minutes();
+    let report = Fixture {
+        provider: "Windows Error Reporting",
+        id: 1001,
+        level: 4,
+        time: "2026-12-01T12:00:40.0000000Z",
+        record: 107,
+        data: "<Data Name='EventName'>BlueScreen</Data><Data Name='P1'>1a</Data>\
+               <Data Name='P2'>9696</Data><Data Name='P3'>0</Data>\
+               <Data Name='P4'>0</Data><Data Name='P5'>0</Data>\
+               <Data Name='ReportId'>55555555-6666-7777-8888-999999999999</Data>",
+    };
+    let incidents = classify(
+        "relogged-report",
+        &Timeline {
+            before: &[],
+            after: &[restart(&fields), dirty(&data), report],
+        },
+        None,
+    );
+    let incident = incidents.first().expect("an incident");
+    assert_eq!(
+        incident.class,
+        IncidentClass::SilentThenReset,
+        "classified by the gap: {:?}",
+        incident.reasons
+    );
+}
+
+#[test]
+fn sleep_in_progress_says_the_gap_includes_time_asleep() {
+    let fields = restart_fields(0, "0x0", ZERO_RESTART, "false").replace(
+        "<Data Name='SleepInProgress'>0</Data>",
+        "<Data Name='SleepInProgress'>4</Data>",
+    );
+    let data = dirty_six_minutes();
+    let incidents = classify(
+        "asleep",
+        &Timeline {
+            before: &[],
+            after: &[restart(&fields), dirty(&data)],
+        },
+        None,
+    );
+    let incident = incidents.first().expect("an incident");
+    assert!(
+        incident.summary.ends_with("; the gap includes time asleep"),
+        "{}",
+        incident.summary
+    );
 }
 
 #[test]
 fn the_ring_gives_the_gap_to_the_quarter_second() {
     let fields = restart_fields(0, "0x0", ZERO_RESTART, "false");
-    let recording = RecordingEnd {
-        last_sample: Some(at("2026-12-01T11:56:00.250Z")),
-        stop: RecordingStop::Unclean,
+    let recording = SessionEnd::Unclean {
+        last_alive: Some(at("2026-12-01T11:56:00.250Z")),
     };
     let incidents = classify(
         "ring-gap",
@@ -438,7 +635,7 @@ fn the_ring_gives_the_gap_to_the_quarter_second() {
     let incident = incidents.first().expect("an incident");
     assert_eq!(
         incident.class,
-        IncidentClass::FreezeThenReset,
+        IncidentClass::SilentThenReset,
         "{:?}",
         incident.reasons
     );
@@ -463,16 +660,17 @@ fn a_killed_recorder_without_a_restart_is_its_own_incident() {
         after: &[],
     }
     .store(&mut store);
-    let recording = RecordingEnd {
-        last_sample: Some(at("2026-12-01T12:30:00Z")),
-        stop: RecordingStop::Unclean,
+    let recording = SessionEnd::Unclean {
+        last_alive: Some(at("2026-12-01T12:30:00Z")),
     };
-    store
+    let first = store
         .classify_boots(&pass(Some(recording), "2026-12-01T12:31:00Z"))
         .expect("classifies");
-    store
+    let again = store
         .classify_boots(&pass(Some(recording), "2026-12-01T12:31:05Z"))
         .expect("classifies again");
+    assert_eq!(first.len(), 1, "the first pass makes the incident");
+    assert!(again.is_empty(), "a later pass reports it as nothing new");
     let incidents = store.incidents(None).expect("lists");
     let [incident] = incidents.as_slice() else {
         panic!("one incident, however often the pass runs: {incidents:?}");
@@ -557,7 +755,7 @@ fn whea(time: &str, record: u64) -> Fixture<'_> {
 fn a_storm_of_one_failure_is_one_incident_with_a_count() {
     let dir = scratch("storm");
     let mut store = open(&dir);
-    let ids = store_events(
+    let started = store_events(
         &mut store,
         "System",
         &[
@@ -567,9 +765,6 @@ fn a_storm_of_one_failure_is_one_incident_with_a_count() {
             whea("2026-12-01T13:00:00.0000000Z", 4),
         ],
     );
-    let started = store
-        .group_live_events(&ids, at("2026-12-01T13:00:01Z"))
-        .expect("groups");
     assert_eq!(
         started.len(),
         2,
@@ -595,7 +790,14 @@ fn a_storm_of_one_failure_is_one_incident_with_a_count() {
         "System",
         &[whea("2026-12-01T10:00:00.0000000Z", 1)],
     );
-    assert!(again.is_empty(), "an event read twice is stored once");
+    assert!(again.is_empty(), "an event read twice starts nothing");
+    let counts: Vec<u64> = store
+        .incidents(None)
+        .expect("lists")
+        .iter()
+        .map(|incident| incident.count)
+        .collect();
+    assert_eq!(counts, [3, 1], "and is stored and counted once");
     drop(store);
     fs::remove_dir_all(&dir).expect("the test directory should be removable");
 }
@@ -627,7 +829,11 @@ fn windows_error_reporting_logs_a_report_again_and_only_the_first_is_kept() {
             report("2026-10-24T09:00:00.0000000Z", 12),
         ],
     );
-    assert_eq!(first.len(), 1, "the first event of the report is kept");
+    assert_eq!(
+        first.len(),
+        1,
+        "the first event of the report is kept, as an incident"
+    );
     assert!(
         relogged.is_empty(),
         "re-logs of the same report are skipped"
@@ -662,7 +868,7 @@ fn the_grouping_key_takes_the_microcode_of_the_session_the_event_happened_in() {
     store
         .insert_snapshot(&snapshot(BOOT, "0x104", "F14a"))
         .expect("stores");
-    let ids = store_events(
+    store_events(
         &mut store,
         "System",
         &[
@@ -670,9 +876,6 @@ fn the_grouping_key_takes_the_microcode_of_the_session_the_event_happened_in() {
             whea("2026-12-01T12:10:00.0000000Z", 21),
         ],
     );
-    store
-        .group_live_events(&ids, at("2026-12-01T12:10:01Z"))
-        .expect("groups");
     let incidents = store.incidents(None).expect("lists");
     let keys: Vec<&str> = incidents
         .iter()
@@ -693,6 +896,22 @@ fn the_grouping_key_takes_the_microcode_of_the_session_the_event_happened_in() {
 }
 
 #[test]
+fn a_reader_meeting_an_unfinished_write_is_told_to_start_the_recorder() {
+    let error = StoreError::sqlite("listing incidents")(rusqlite::Error::SqliteFailure(
+        ffi::Error::new(ffi::SQLITE_READONLY_ROLLBACK),
+        None,
+    ));
+    assert!(
+        matches!(error, StoreError::Interrupted),
+        "a hot journal only a writer can roll back: {error}"
+    );
+    assert!(
+        error.to_string().contains("start it (or the service)"),
+        "{error}"
+    );
+}
+
+#[test]
 fn show_lists_what_changed_since_the_incident_before() {
     let dir = scratch("changes");
     let mut store = open(&dir);
@@ -707,7 +926,7 @@ fn show_lists_what_changed_since_the_incident_before() {
     store
         .insert_snapshot(&snapshot(BOOT, "0x104", "F14a"))
         .expect("stores");
-    let ids = store_events(
+    store_events(
         &mut store,
         "System",
         &[
@@ -715,9 +934,6 @@ fn show_lists_what_changed_since_the_incident_before() {
             whea("2026-12-01T12:10:00.0000000Z", 31),
         ],
     );
-    store
-        .group_live_events(&ids, at("2026-12-01T12:10:01Z"))
-        .expect("groups");
     let incidents = store.incidents(None).expect("lists");
     let detail = store
         .detail(incidents[1].id)
@@ -743,14 +959,11 @@ fn show_lists_what_changed_since_the_incident_before() {
 fn copied_samples_come_back_with_their_channels() {
     let dir = scratch("samples");
     let mut store = open(&dir);
-    let ids = store_events(
+    let started = store_events(
         &mut store,
         "System",
         &[whea("2026-12-01T12:10:00.0000000Z", 40)],
     );
-    let started = store
-        .group_live_events(&ids, at("2026-12-01T12:10:01Z"))
-        .expect("groups");
     let catalog = Catalog {
         channels: vec![Channel::new(
             "cpu.package.power",
@@ -792,7 +1005,7 @@ fn copied_samples_come_back_with_their_channels() {
 fn history_older_than_a_year_is_deleted() {
     let dir = scratch("retention");
     let mut store = open(&dir);
-    let ids = store_events(
+    store_events(
         &mut store,
         "System",
         &[
@@ -800,9 +1013,6 @@ fn history_older_than_a_year_is_deleted() {
             whea("2026-11-01T10:00:00.0000000Z", 51),
         ],
     );
-    store
-        .group_live_events(&ids, at("2026-12-01T00:00:00Z"))
-        .expect("groups");
     let deleted = store.prune(at("2026-12-01T00:00:00Z")).expect("prunes");
     assert_eq!(deleted, 1, "the incident from 2025-06 goes");
     let incidents = store.incidents(None).expect("lists");
@@ -817,24 +1027,23 @@ fn history_older_than_a_year_is_deleted() {
 }
 
 #[test]
-fn the_schema_upgrades_step_by_step_and_refuses_what_it_doesnt_know() {
+fn the_schema_is_created_once_and_a_reader_refuses_what_it_doesnt_know() {
     let dir = scratch("schema");
     let path = dir.join("blackbox.db");
     let store = Store::open(&path, StoreAccess::Write).expect("creates");
     assert_eq!(store.schema_version().expect("reads"), 1, "version 1");
     drop(store);
-    let v1 = super::store::SCHEMA_V1;
-    let upgraded = Store::open_with(
-        &path,
-        StoreAccess::Write,
-        &[v1, "CREATE TABLE later (value INTEGER) STRICT;"],
-    )
-    .expect("upgrades");
-    assert_eq!(upgraded.schema_version().expect("reads"), 2, "version 2");
-    drop(upgraded);
+    assert!(
+        Store::open(&path, StoreAccess::Read).is_ok(),
+        "a reader opens what the recorder created"
+    );
+    let newer = dir.join("newer.db");
+    Connection::open(&newer)
+        .and_then(|connection| connection.pragma_update(None, "user_version", 2))
+        .expect("a database from a newer blackbox");
     assert!(
         matches!(
-            Store::open(&path, StoreAccess::Write),
+            Store::open(&newer, StoreAccess::Write),
             Err(StoreError::NewerSchema {
                 found: 2,
                 supported: 1
@@ -842,22 +1051,21 @@ fn the_schema_upgrades_step_by_step_and_refuses_what_it_doesnt_know() {
         ),
         "a database from a newer blackbox is refused, not changed"
     );
+    let empty = dir.join("empty.db");
+    fs::write(&empty, b"").expect("an empty file");
     assert!(
         matches!(
-            Store::open_with(&path, StoreAccess::Read, &[v1, "SELECT 1;", "SELECT 1;"]),
-            Err(StoreError::OlderSchema {
-                found: 2,
-                supported: 3
-            })
+            Store::open(&empty, StoreAccess::Read),
+            Err(StoreError::Missing { .. })
         ),
-        "a reader doesn't upgrade"
+        "a reader doesn't create the schema"
     );
     assert!(
         matches!(
             Store::open(&dir.join("missing.db"), StoreAccess::Read),
             Err(StoreError::Missing { .. })
         ),
-        "a reader doesn't create one"
+        "a reader doesn't create a database"
     );
     assert!(!dir.join("missing.db").exists(), "nothing was created");
     fs::remove_dir_all(&dir).expect("the test directory should be removable");
@@ -867,14 +1075,11 @@ fn the_schema_upgrades_step_by_step_and_refuses_what_it_doesnt_know() {
 fn the_report_shows_a_minute_of_samples_one_row_a_second() {
     let dir = scratch("report");
     let mut store = open(&dir);
-    let ids = store_events(
+    let started = store_events(
         &mut store,
         "System",
         &[whea("2026-12-01T12:10:00.0000000Z", 60)],
     );
-    let started = store
-        .group_live_events(&ids, at("2026-12-01T12:10:01Z"))
-        .expect("groups");
     let catalog = Catalog {
         channels: vec![Channel::new(
             "cpu.package.power",
@@ -923,6 +1128,81 @@ fn the_report_shows_a_minute_of_samples_one_row_a_second() {
         .filter(|line| line.contains("40.0"))
         .count();
     assert_eq!(rows, 61, "a row a second over a minute, both ends included");
+    drop(store);
+    fs::remove_dir_all(&dir).expect("the test directory should be removable");
+}
+
+#[test]
+fn an_event_is_in_its_incident_as_soon_as_it_is_stored() {
+    let dir = scratch("atomic");
+    let mut store = open(&dir);
+    let started = store_events(
+        &mut store,
+        "System",
+        &[whea("2026-12-01T12:50:00.0000000Z", 70)],
+    );
+    drop(store);
+    let reader =
+        Store::open(&dir.join("blackbox.db"), StoreAccess::Read).expect("a reader opens it");
+    let incidents: Vec<i64> = reader
+        .incidents(None)
+        .expect("lists")
+        .iter()
+        .map(|incident| incident.id)
+        .collect();
+    assert_eq!(
+        incidents, started,
+        "nothing else runs between the insert's commit and its incident"
+    );
+    let detail = reader.detail(started[0]).expect("reads").expect("exists");
+    assert_eq!(detail.events.len(), 1, "with its event");
+    drop(reader);
+    fs::remove_dir_all(&dir).expect("the test directory should be removable");
+}
+
+#[test]
+fn a_program_crash_or_hang_gets_no_samples_copied() {
+    let dir = scratch("app-samples");
+    let mut store = open(&dir);
+    let hardware = store_events(
+        &mut store,
+        "System",
+        &[whea("2026-12-01T12:50:00.0000000Z", 80)],
+    );
+    let programs = store_events(
+        &mut store,
+        "Application",
+        &[
+            Fixture {
+                provider: "Application Error",
+                id: 1000,
+                level: 2,
+                time: "2026-12-01T12:50:00.0000000Z",
+                record: 81,
+                data: "<Data Name='AppName'>example.exe</Data>\
+                       <Data Name='ExceptionCode'>c0000005</Data>",
+            },
+            Fixture {
+                provider: "Application Hang",
+                id: 1002,
+                level: 2,
+                time: "2026-12-01T12:50:00.0000000Z",
+                record: 82,
+                data: "<Data Name='AppName'>example.exe</Data>",
+            },
+        ],
+    );
+    assert_eq!(programs.len(), 2, "a crash and a hang: {programs:?}");
+    let pending: Vec<i64> = store
+        .pending_samples()
+        .expect("pending")
+        .iter()
+        .map(|pending| pending.incident)
+        .collect();
+    assert_eq!(
+        pending, hardware,
+        "only the hardware error's samples are copied"
+    );
     drop(store);
     fs::remove_dir_all(&dir).expect("the test directory should be removable");
 }

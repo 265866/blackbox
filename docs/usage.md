@@ -72,8 +72,8 @@ whole log, so the history from before you installed it is there too.
    #50   2026-10-29 21:30:43.773 UTC-07:00  bug check with dump  6 events
          Bug check 0x1A (0x9696, 0xffffa500301857f0, 0x0, 0x0) MEMORY_MANAGEMENT
          Search: BSOD 0x1A MEMORY_MANAGEMENT 0x9696
-   #55   2026-12-07 13:07:50.248 UTC-08:00  freeze then reset  3 events
-         Froze, then was reset or turned off: silent for 5 min 34 s before Windows started again, with no bug check or button press
+   #55   2026-12-07 13:07:50.248 UTC-08:00  silent then reset  3 events
+         Went silent, then was reset or lost power and was switched back on: silent for 5 min 34 s before Windows started again, with no bug check or button press
          Search: Kernel-Power 41 BugcheckCode 0
    ```
 
@@ -86,7 +86,8 @@ whole log, so the history from before you installed it is there too.
    `show` prints why the incident got its class, line by line from the evidence; every related
    event with what it means; the system snapshot of the Windows session it happened in and what
    changed since the incident before; and the key channels for the last 60 seconds before it,
-   one row a second, from the 5 minutes of samples copied when it was found.
+   one row a second, from the 5 minutes of samples copied when it was found. A program's crash
+   or hang gets no samples.
 
    An incident from before the recorder ran has no snapshot and no samples; the event log is all
    there is for it.
@@ -103,7 +104,7 @@ whole log, so the history from before you installed it is there too.
 | `power button bug check` | Bug check `0x1C8`: Windows turned a held power button into a bug check. |
 | `thermal shutdown` | Windows shut down for a critical thermal event the firmware reported (Kernel-Power 86). |
 | `power button hold` | The power button was held until the machine turned off, and Windows saw it. |
-| `freeze then reset` | Windows went silent more than 2 minutes, and less than an hour, before the next boot, with no bug check or button press. |
+| `silent then reset` | Windows went silent more than 2 minutes, and less than an hour, before the next boot, with no bug check or button press. The machine hung and was reset, or lost power and was switched back on; Windows can't tell these apart. When Kernel-Power 41 says it was going to sleep or waking, the gap includes time asleep. |
 | `hard reset or power loss` | Windows stopped with no bug check or button press, within 2 minutes of the next boot, or more than an hour before it. A power cut, a reset button and a power supply or thermal trip look the same to Windows. |
 | `recorder stopped` | The recorder stopped without its clean-shutdown marker while Windows kept running: its process was killed or crashed. |
 | `hardware error` | A WHEA hardware error, such as a corrected machine check. |

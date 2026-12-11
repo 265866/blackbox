@@ -30,9 +30,10 @@ pub enum IncidentClass {
     /// a reset, or a power supply, voltage regulator or thermal trip, which look the same to
     /// Windows.
     HardResetOrPowerLoss,
-    /// Windows stopped with no bug check and no button press, minutes after it stopped
-    /// recording: the machine hung, then was reset or turned off.
-    FreezeThenReset,
+    /// Windows stopped with no bug check and no button press, minutes after it went silent: the
+    /// machine hung and was reset, or lost power and was switched back on, which Windows can't
+    /// tell apart.
+    SilentThenReset,
     /// The recorder stopped without its clean-shutdown marker while Windows kept running: its
     /// process was killed or crashed.
     RecorderStopped,
@@ -64,7 +65,7 @@ const ALL: [IncidentClass; 18] = [
     IncidentClass::ThermalShutdown,
     IncidentClass::PowerButtonHold,
     IncidentClass::HardResetOrPowerLoss,
-    IncidentClass::FreezeThenReset,
+    IncidentClass::SilentThenReset,
     IncidentClass::RecorderStopped,
     IncidentClass::HardwareError,
     IncidentClass::KernelLiveDump,
@@ -89,7 +90,7 @@ impl IncidentClass {
             Self::ThermalShutdown => "thermal_shutdown",
             Self::PowerButtonHold => "power_button_hold",
             Self::HardResetOrPowerLoss => "hard_reset_or_power_loss",
-            Self::FreezeThenReset => "freeze_then_reset",
+            Self::SilentThenReset => "silent_then_reset",
             Self::RecorderStopped => "recorder_stopped",
             Self::HardwareError => "hardware_error",
             Self::KernelLiveDump => "kernel_live_dump",
@@ -127,9 +128,7 @@ impl IncidentClass {
             EventKind::Storage
             | EventKind::UnexpectedRestart
             | EventKind::ThermalShutdown
-            | EventKind::ShutdownTransition
             | EventKind::DirtyShutdown
-            | EventKind::LogStarted
             | EventKind::LogStopped
             | EventKind::KernelStarted
             | EventKind::KernelStopped
@@ -137,8 +136,7 @@ impl IncidentClass {
             | EventKind::BugCheck
             | EventKind::BugCheckReport
             | EventKind::DumpWritten
-            | EventKind::DumpFailed
-            | EventKind::DeviceRemoved => return None,
+            | EventKind::DumpFailed => return None,
         };
         Some(class)
     }
@@ -156,7 +154,7 @@ impl IncidentClass {
                 | Self::ThermalShutdown
                 | Self::PowerButtonHold
                 | Self::HardResetOrPowerLoss
-                | Self::FreezeThenReset
+                | Self::SilentThenReset
         )
     }
 }
