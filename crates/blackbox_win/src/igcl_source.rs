@@ -1,7 +1,7 @@
 use std::ffi::{CStr, c_char, c_void};
 use std::mem::offset_of;
-use std::ptr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use std::{ptr, thread};
 
 use blackbox_core::{
     Channel, GpuMetric, IgclGpu, IgclItem, IgclTelemetry, PciLocation, ReadCost, Source,
@@ -38,6 +38,9 @@ const DEVICE_TYPE_GRAPHICS: u32 = 1;
 const INTEGRATED: u32 = 1;
 /// Intel's PCI vendor ID.
 const INTEL_VENDOR_ID: u32 = 0x8086;
+/// `ctlPowerTelemetryGet` returns the same reading to calls under 50 ms apart, so timed reads
+/// wait out the cache to measure the driver.
+const TELEMETRY_CACHE: Duration = Duration::from_millis(60);
 
 /// `ctl_init_args_t`. `application_uid` stands for the 16-byte `ctl_application_id_t`, which
 /// has the alignment of its leading `uint32_t` and is left zero, the default ID.
@@ -359,11 +362,12 @@ impl IgclSource {
         opened(Some(source), state, names.join("; "))
     }
 
-    /// Times five reads of every GPU.
+    /// Times five reads of every GPU, each after the driver's telemetry cache has expired.
     fn time_reads(&mut self) -> Option<ReadCost> {
         let mut values = vec![None; self.channels.len()];
         let mut reads = Vec::new();
         for _ in 0..5 {
+            thread::sleep(TELEMETRY_CACHE);
             let start = Instant::now();
             if self.sample(&mut values).is_err() {
                 return None;

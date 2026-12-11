@@ -100,7 +100,8 @@ adapter per display output, so its entries are merged by PCI location first. Cha
 the same as NVML's carry NVML's names and units.
 
 Neither vendor documents what a read costs, and no AMD or Intel GPU was at hand to measure, so
-each source times five reads when it opens. It is read every 100 ms if the median read takes
+each source times five reads when it opens (IGCL's spaced 60 ms apart, past the 50 ms for which
+it repeats a reading). It is read every 100 ms if the median read takes
 1 ms or less, and every second otherwise, which keeps one slow driver inside the fast sources'
 budget; `blackbox status` shows the cost it measured.
 
