@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/265866/blackbox/compare/v0.1.0...v0.2.0) - 2026-12-11
+
+### Added
+
+- *(sensors)* record motherboard voltages, VRM temperatures and fan speeds ([#22](https://github.com/265866/blackbox/pull/22))
+- *(cli)* show sensor trends and fit reports to the terminal ([#21](https://github.com/265866/blackbox/pull/21))
+
 ## [0.1.0](https://github.com/265866/blackbox/releases/tag/v0.1.0) - 2026-12-11
 
 ### Added
