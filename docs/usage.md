@@ -336,6 +336,7 @@ read it.
 | `blackbox incidents [--since DAYS]` | Lists the incidents the recorder found, oldest first: each one's time, class, count, summary and search fingerprint. Without `--since` it lists all of them. |
 | `blackbox show ID` | Prints one incident in full: why it got its class, its events, the system snapshot and what changed since the incident before, and the samples of the minute before it. |
 | `blackbox doctor [--all]` | Checks whether a crash or freeze will leave evidence. Add `--all` for explanations and manual fixes. |
+| `blackbox doctor --probe` | Reads live motherboard sensors once without starting a recording or changing settings. |
 | `blackbox doctor --fix [--crash-key] [--yes]` or `blackbox doctor --undo` | Applies the recommended dump settings or restores the previous values. Both need an elevated prompt. |
 | `blackbox analyze DUMP` | Runs the debugger's `!analyze -v` on a dump and prints the bug check, failure bucket, faulting module and version, process and stack. Needs WinDbg. |
 | `blackbox install` | Copies the program to `%ProgramFiles%\blackbox`, registers that copy as the service and starts it. Needs an elevated prompt. |
@@ -378,6 +379,8 @@ machine whose logs are full takes a few seconds and a few megabytes.
 | `nvme` | NVMe temperatures, wear, spare, unsafe shutdowns and media errors | 10 s |
 | `pawnio` | With the PawnIO driver: Intel package temperature and limit reasons, or AMD Tctl and CCD temperatures | 100 ms, or 1 s if a read costs over 1 ms |
 | `pawnio-cores` | With the PawnIO driver, on Intel: each core's temperature and requested voltage (VID) | 1 s |
+| `board` | Voltages, temperatures and fan speeds on supported ITE and Nuvoton hardware monitors | 500 ms |
+| `hwinfo` | Board and cooling readings from an existing HWiNFO shared memory session | 1 s, subject to the publisher's polling rate |
 
 None of the sources above `pawnio` needs a driver beyond the graphics driver you already have,
 or elevation. The PawnIO sources need the PawnIO driver, which you install yourself, and an
@@ -414,6 +417,49 @@ The `adl` and `igcl` readings haven't been checked on real AMD or Intel GPUs yet
 AMD's and Intel's published headers and samples, and on a machine without those GPUs both
 sources show as `absent`. Compare their values with the vendor's own tool, such as AMD Software
 or Intel Graphics Software, before you rely on them.
+
+### Motherboard sensors
+
+1. Run `blackbox doctor --probe` in an administrator terminal to see live sensors. Direct
+   readings require [PawnIO](#cpu-registers-through-pawnio). You can probe without installing the
+   blackbox service.
+2. Start or restart the recorder after changing providers. The recorder discovers the available
+   channels when it opens a session.
+3. Run `blackbox status --all` to see the channel names and the reason a source is absent.
+4. Run `blackbox tail --channel board. --seconds 5` for the last five seconds of board data.
+   Narrow the filter to `vrm`, `fan`, or a full channel name.
+
+Direct channels start with `board.0.` or `board.1.` for the two possible controller slots.
+On boards with known wiring, look for names such as `board.0.vcore`, `board.0.rail.12v`,
+`board.0.vrm.temperature` and `board.0.fan.cpu`. Vcore is a board measurement. A core's
+`vid` is the voltage it requests. They can differ.
+
+On other boards with a supported chip, blackbox shows numbered inputs. A numbered voltage
+such as `board.0.voltage.2` measures the voltage at the chip pin. The board's voltage divider
+can make it much lower than the supply voltage. Only use a named rail to judge that rail.
+An unnamed temperature has no confirmed location. Zero RPM means no pulses on a known
+header or one that previously spun. An unconnected header can also produce no pulses.
+A missing value means blackbox has no reading.
+
+For additional boards, enable **Shared Memory Support** in HWiNFO's sensor settings and
+start HWiNFO before blackbox. To refresh service discovery after sign-in, run
+`Restart-Service blackbox` as administrator. The `board.hwinfo.` channels include the
+original sensor group and reading name. Blackbox never starts HWiNFO. Its free edition
+[limits shared memory to 12 hours](https://www.hwinfo.com/licenses/). A stopped or stale
+publisher leaves gaps. Some firmware exposes no usable VRM, fan or voltage readings.
+
+Choose the providers in `blackbox.conf` in the recording directory. Restart the recorder
+after editing the file.
+
+| Setting | Motherboard sources |
+| --- | --- |
+| `board = auto` (default) | Both available sources, identified separately |
+| `board = pawnio` | Direct hardware monitor only |
+| `board = hwinfo` | Shared readings only, useful when another tool already polls the board |
+| `board = off` | Neither source. CPU monitoring is independent. |
+
+`pawnio = off` always disables direct driver access, including motherboard access.
+Blackbox never sets fan speeds, voltage levels or sensor enable bits.
 
 ### CPU registers through PawnIO
 
@@ -458,24 +504,17 @@ To add them:
    costs. Without the driver it says `absent` and how to install it. `blackbox doctor` from an
    elevated prompt starts a worker and says how many channels it reads.
 
-blackbox only reads. It calls only the read functions of the two PawnIO modules it carries,
-`IntelMSR` and `AMDFamily17`, and those modules only read the registers they list. Every driver
-call happens in a separate process, `blackbox pawnio-worker`, which the recorder starts. If a
+The CPU worker calls only the read functions of `IntelMSR` and `AMDFamily17`. A separate
+worker uses `LpcIO` to select and read the motherboard monitor's registers. If a
 read hangs, the recorder stops that process and starts another after a delay, and the other
 sources go on recording meanwhile. The AMD temperature reads take the `Global\Access_PCI` mutex
 that LibreHardwareMonitor uses, so the two programs don't collide.
 
-To turn the PawnIO readings off without uninstalling the driver, write the line
-`pawnio = off` to `%ProgramData%\blackbox\blackbox.conf` from an elevated PowerShell prompt, then
-restart the recorder:
-
-```powershell
-Set-Content "$env:ProgramData\blackbox\blackbox.conf" 'pawnio = off'
-```
-
-`pawnio = on` is the default. Any other content in that file is an error: the PawnIO readings
-stay off and `blackbox status` shows the line at fault. Other sources are unaffected. With
-`--data-dir`, the file belongs in that directory instead.
+To turn off PawnIO without uninstalling the driver, set `pawnio = off` in
+`%ProgramData%\blackbox\blackbox.conf` as administrator, then restart the recorder.
+With `--data-dir`, put the file there instead. The default is `pawnio = on`. Put one
+setting per line. Duplicate or unknown settings disable the optional CPU and board sources.
+`blackbox status --all` shows the error. Other sources keep recording.
 
 Some games' anti-cheat software objects to kernel drivers. FACEIT blocked PawnIO until PawnIO
 2.1.0 because its signing certificate had been shared with cheat software. Whether Riot Vanguard,
@@ -483,5 +522,5 @@ Easy Anti-Cheat or BattlEye object to PawnIO is unknown. Some anti-cheats object
 installed at all, so `pawnio = off` may not be enough; if a game refuses to start, uninstall
 PawnIO from Windows Settings, under Apps.
 
-These readings are new and unverified on real hardware. The AMD readings follow Linux's
-`k10temp` driver; compare them with your vendor's tool before you rely on them.
+The Intel CPU readings were checked on a Core i9-9900K. The AMD readings follow Linux's
+`k10temp` driver and still need a hardware check. Compare them with your vendor's tool.

@@ -37,6 +37,8 @@ pub trait Source: Send + Debug {
 pub enum SourceCadence {
     /// Every [`FAST_PERIOD`], 100 ms.
     Fast,
+    /// Motherboard hardware monitors, every half second.
+    HalfSecond,
     /// Every `every` seconds.
     Slow {
         /// Seconds between reads.
@@ -50,6 +52,7 @@ impl SourceCadence {
     pub fn period(self) -> Duration {
         match self {
             Self::Fast => FAST_PERIOD,
+            Self::HalfSecond => Duration::from_millis(500),
             Self::Slow { every } => Duration::from_secs(u64::from(every.get())),
         }
     }

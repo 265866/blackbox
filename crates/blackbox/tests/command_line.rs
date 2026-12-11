@@ -398,6 +398,31 @@ fn decode_reads_the_system_log_as_text_and_json() {
 }
 
 #[test]
+fn motherboard_probe_honors_settings_without_recording() {
+    let scratch = ScratchDir::new("probe");
+    let settings = scratch.0.join("blackbox.conf");
+    fs::write(&settings, "board = off\n").expect("a settings file");
+    let probe = run_in(&scratch.0, &["doctor", "--probe"]);
+    assert!(probe.status.success(), "{probe:?}");
+    assert!(stdout(&probe).contains("board = off"));
+    assert!(stdout(&probe).contains("No live motherboard readings"));
+    assert!(!stdout(&probe).contains('\u{1b}'));
+    for action in ["--fix", "--undo", "--all"] {
+        assert_eq!(
+            run_in(&scratch.0, &["doctor", "--probe", action])
+                .status
+                .code(),
+            Some(2)
+        );
+    }
+    fs::write(&settings, "board = unknown").expect("a bad setting");
+    let invalid = run_in(&scratch.0, &["doctor", "--probe"]);
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("invalid `board`"));
+    assert_eq!(fs::read_dir(&scratch.0).expect("test folder").count(), 1);
+}
+
+#[test]
 fn doctor_prints_every_check_and_changes_nothing() {
     let scratch = ScratchDir::new("doctor");
     let output = run_in(&scratch.0, &["doctor"]);

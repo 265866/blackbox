@@ -23,6 +23,8 @@ pub(crate) enum DecodeOutput {
 /// What `blackbox doctor` does after its checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DoctorAction {
+    /// Take one live sample of the motherboard sources.
+    Probe,
     /// Only check and print.
     Check,
     /// Include full explanations and manual fixes for every check.
@@ -59,6 +61,8 @@ pub(crate) enum Invocation {
     Service,
     /// Read CPU registers through `PawnIO` for the recorder that started this process.
     PawnioWorker,
+    /// Read motherboard sensors for the recorder that started this process.
+    BoardWorker,
     /// Register and start the service.
     Install,
     /// Stop and remove the service.
@@ -118,6 +122,7 @@ impl Invocation {
             },
             Some(("service", _)) => Self::Service,
             Some(("pawnio-worker", _)) => Self::PawnioWorker,
+            Some(("board-worker", _)) => Self::BoardWorker,
             Some(("install", _)) => Self::Install,
             Some(("uninstall", _)) => Self::Uninstall,
             Some(("status", status)) => Self::Status {
@@ -182,6 +187,9 @@ impl Invocation {
 }
 
 fn doctor_action(doctor: &ArgMatches) -> DoctorAction {
+    if doctor.get_flag("probe") {
+        return DoctorAction::Probe;
+    }
     if doctor.get_flag("all") {
         return DoctorAction::Explain;
     }
@@ -326,6 +334,7 @@ Try a short recording in a folder you can write to:
                 .hide(true)
                 .about("Read CPU registers through PawnIO for the recorder that started it"),
         )
+        .subcommand(Command::new("board-worker").hide(true))
         .subcommand(
             Command::new("status")
                 .about("Show recorder health, recent sensor readings and sources")
@@ -359,6 +368,7 @@ const HELP_PAGE: &str = r"  blackbox  {version}    Windows crash recorder
     blackbox status           Recorder health and latest sensor readings
     blackbox tail             Recent samples, 100 ms apart
     blackbox doctor           Check dump settings, recording and drivers
+    blackbox doctor --probe   Read motherboard sensors now
 
   Investigate a crash
     blackbox incidents        List incidents, oldest first
@@ -421,6 +431,15 @@ fn doctor_command() -> Command {
         .about(
             "Check whether a crash or freeze will leave evidence: the dump settings, page file, \
              crash key, service, recorder and debugger",
+        )
+        .arg(
+            Arg::new("probe")
+                .long("probe")
+                .action(ArgAction::SetTrue)
+                .conflicts_with_all(["all", "fix", "undo"])
+                .help(
+                    "Read motherboard voltages, temperatures and fan speeds once without recording",
+                ),
         )
         .arg(
             Arg::new("all")
@@ -659,13 +678,19 @@ mod tests {
     }
 
     #[test]
-    fn the_pawnio_worker_is_a_hidden_command() {
+    fn the_recorder_workers_are_hidden_commands() {
+        assert_eq!(
+            parse(&["board-worker"]).expect("valid"),
+            Invocation::BoardWorker,
+            "the recorder starts it"
+        );
         assert_eq!(
             parse(&["pawnio-worker"]).expect("valid"),
             Invocation::PawnioWorker,
             "the recorder starts it"
         );
         let help = super::command().render_help().to_string();
+        assert!(!help.contains("board-worker"), "{help}");
         assert!(
             !help.contains("pawnio-worker"),
             "not listed in --help: {help}"

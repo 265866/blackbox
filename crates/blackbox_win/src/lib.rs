@@ -8,6 +8,8 @@
 
 mod adl_source;
 mod background_mode;
+mod board_worker;
+mod bus_mutex;
 mod console_stop;
 mod cpu_facts;
 mod crash_settings;
@@ -24,11 +26,13 @@ mod event_reader;
 mod event_subscription;
 mod file_access;
 mod found;
+mod hwinfo_source;
 mod igcl_source;
 mod kill_on_close_job;
 mod library;
 mod local_zone;
 mod log_file;
+mod lpc_monitor;
 mod machine_snapshot;
 mod message_file_error;
 mod narrow;
@@ -42,7 +46,6 @@ mod pawnio_module;
 mod pawnio_registers;
 mod pawnio_source;
 mod pawnio_worker;
-mod pci_bus_mutex;
 mod pdh_source;
 mod registry;
 mod ring_file;
@@ -58,6 +61,7 @@ mod win_error;
 
 pub use adl_source::AdlSource;
 pub use background_mode::enter_background_mode;
+pub use board_worker::run_board_worker;
 pub use console_stop::stop_on_console_events;
 pub use crash_settings::{
     apply_registry_change, crash_evidence_sources, dump_settings, keyboard_crash_settings,

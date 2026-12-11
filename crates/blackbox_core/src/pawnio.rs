@@ -2,7 +2,7 @@
 //! register decodes, and the line protocol between the recorder and its `PawnIO` worker process.
 //!
 //! `PawnIO` is a signed driver the user installs; it runs small signed modules that each allow a
-//! fixed list of reads. blackbox loads two of them, `IntelMSR` and `AMDFamily17` from
+//! fixed list of reads. The CPU worker loads `IntelMSR` or `AMDFamily17` from
 //! `PawnIO.Modules` 0.2.12, and calls only their read functions, which [`ModuleFunction`] lists.
 //! The worker process does every driver call, so a read that never returns stalls only that
 //! process, which the recorder can kill and start again.
@@ -39,7 +39,7 @@ pub use planned_channel::PlannedChannel;
 pub use read_plan::{PlanOutcome, ReadPlan};
 pub use wire_error::WireError;
 pub use worker_line::WorkerLine;
-pub use worker_loop::{WorkerStart, worker_loop};
+pub use worker_loop::{WorkerStart, answer_reads, worker_loop};
 pub use worker_request::WorkerRequest;
 
 #[cfg(test)]

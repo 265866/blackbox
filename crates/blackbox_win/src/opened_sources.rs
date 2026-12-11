@@ -1,7 +1,8 @@
-use blackbox_core::{PawnioSetting, Prominence, Source, SourceReport};
+use blackbox_core::{BoardSetting, Prominence, Settings, Source, SourceReport, SourceState};
 
 use crate::adl_source::AdlSource;
 use crate::d3dkmt_source::D3dkmtSource;
+use crate::hwinfo_source::HwinfoSource;
 use crate::igcl_source::IgclSource;
 use crate::nvme_source::NvmeSource;
 use crate::nvml_source::{NvmlLane, NvmlSource};
@@ -19,11 +20,9 @@ pub struct OpenedSources {
 }
 
 impl OpenedSources {
-    /// Opens every driverless source, then the `PawnIO` sources when `pawnio`, the setting or
-    /// why it couldn't be read, allows them. None of the driverless sources needs elevation,
-    /// and a source that is absent or fails leaves a report instead.
+    /// Opens ordinary sensors first. A missing or failed source leaves a report.
     #[must_use]
-    pub fn open(pawnio: Result<PawnioSetting, String>) -> Self {
+    pub fn open(settings: Result<Settings, String>) -> Self {
         let mut opened = Self::default();
         PdhSource::open().collect_into(&mut opened.sources, &mut opened.reports);
         let nvml = NvmlSource::open(NvmlLane::Fast);
@@ -42,9 +41,69 @@ impl OpenedSources {
         D3dkmtSource::open(adapter_prominence)
             .collect_into(&mut opened.sources, &mut opened.reports);
         NvmeSource::open().collect_into(&mut opened.sources, &mut opened.reports);
-        for source in PawnioSource::open(pawnio) {
+        let board = settings.as_ref().ok().copied();
+        for source in PawnioSource::open(settings.map(|s| s.pawnio)) {
             source.collect_into(&mut opened.sources, &mut opened.reports);
         }
+        if let Some(settings) = board {
+            opened.add_board(settings);
+        }
         opened
+    }
+
+    /// Probes only the motherboard providers, using the same settings as the recorder.
+    #[must_use]
+    pub fn board(settings: Settings) -> Self {
+        let mut opened = Self::default();
+        opened.add_board(settings);
+        opened
+    }
+
+    fn add_board(&mut self, settings: Settings) {
+        if settings.board == BoardSetting::Off {
+            self.reports.push(SourceReport {
+                name: "board".to_owned(),
+                state: SourceState::Absent {
+                    reason: "turned off by `board = off` in blackbox.conf".to_owned(),
+                },
+                detail: String::new(),
+            });
+            return;
+        }
+        if settings.board != BoardSetting::Hwinfo {
+            for source in PawnioSource::board(Ok(settings.pawnio)) {
+                source.collect_into(&mut self.sources, &mut self.reports);
+            }
+        }
+        if settings.board != BoardSetting::Pawnio {
+            HwinfoSource::open().collect_into(&mut self.sources, &mut self.reports);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use blackbox_core::{BoardSetting, PawnioSetting, Settings, SourceState};
+
+    use super::OpenedSources;
+
+    #[test]
+    fn a_board_preference_cannot_override_the_driver_opt_out() {
+        for board in [BoardSetting::Off, BoardSetting::Pawnio] {
+            let opened = OpenedSources::board(Settings {
+                board,
+                pawnio: PawnioSetting::Off,
+            });
+            assert!(opened.sources.is_empty());
+            assert_eq!(opened.reports.len(), 1);
+            let SourceState::Absent { reason } = &opened.reports[0].state else {
+                panic!("neither provider should be opened")
+            };
+            assert!(reason.contains(if board == BoardSetting::Off {
+                "board = off"
+            } else {
+                "pawnio = off"
+            }));
+        }
     }
 }

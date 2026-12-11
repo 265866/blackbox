@@ -15,6 +15,7 @@ pub mod decode;
 pub mod doctor;
 pub mod dumps;
 mod gpu_metric;
+pub mod hwinfo;
 mod igcl_item;
 mod igcl_telemetry;
 pub mod incidents;
@@ -30,6 +31,7 @@ mod schedule;
 mod settings;
 mod source;
 mod status_report;
+pub mod superio;
 mod tail_table;
 mod ticker;
 mod time_zone;
@@ -57,7 +59,7 @@ pub use ring::{
     RingError, RingSnapshot, RingWriter, SessionEnd, SessionInfo,
 };
 pub use sample::{Sample, SampleFrame, SampleReading};
-pub use settings::{PawnioSetting, SETTINGS_FILE, Settings, SettingsError};
+pub use settings::{BoardSetting, PawnioSetting, SETTINGS_FILE, Settings, SettingsError};
 pub use source::{Source, SourceCadence, SourceError, SourceReport, SourceState};
 pub use status_report::{StatusReport, WriterPresence};
 pub use tail_table::{AgeDisplay, TailColumns, TailOptions, TailTable};
