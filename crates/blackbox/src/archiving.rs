@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use blackbox_core::dumps::{AnalysisResult, ArchiveLimits, ArchivePass, ArchiveScan, ScanProblem};
 use blackbox_core::incidents::{Store, StoreAccess};
 use blackbox_core::{Clock as _, SystemClock, UtcMicros};
-use blackbox_win::{Debugger, FileAccess, StopEvent};
+use blackbox_win::{Debugger, Elevation, FileAccess, StopEvent};
 
 use crate::analyzing::{self, SYMBOLS_DIR};
 
@@ -193,13 +193,24 @@ fn archive_once(store: &mut Store, archive: &Path, start: &ArchiveStart, clock: 
             .map(|problem| format!("{} ({})", problem.path.display(), problem.error))
             .collect();
         let more = problems.len().saturating_sub(NAMED_PROBLEMS);
-        tracing::warn!(
-            count = problems.len(),
-            paths = %named.join("; "),
-            more,
-            "crash evidence couldn't be read; reading Windows' dump and error report folders \
-             needs an elevated recorder, such as the service"
-        );
+        let paths = named.join("; ");
+        if Elevation::current().is_ok_and(|elevation| elevation == Elevation::Elevated) {
+            tracing::warn!(
+                count = problems.len(),
+                %paths,
+                more,
+                "crash evidence couldn't be read, such as a file Windows was still writing; \
+                 the next pass tries again"
+            );
+        } else {
+            tracing::warn!(
+                count = problems.len(),
+                %paths,
+                more,
+                "crash evidence couldn't be read; reading Windows' dump and error report \
+                 folders needs an elevated recorder, such as the service"
+            );
+        }
     }
     tracing::info!(
         found = scan.candidates.len(),
