@@ -1,0 +1,205 @@
+Microsoft (R) Windows Debugger Version 10.0.29617.1000 AMD64
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+
+Loading Dump File [C:\blackbox-test\debugbreak.dmp]
+User Mini Dump File: Only registers, stack and portions of memory are available
+
+
+************* Path validation summary **************
+Response                         Time (ms)     Location
+Deferred                                       srv*C:\blackbox-test\symbols*https://msdl.microsoft.com/download/symbols
+Symbol search path is: srv*C:\blackbox-test\symbols*https://msdl.microsoft.com/download/symbols
+Executable search path is: 
+Windows 10 Version 26200 MP (16 procs) Free x64
+Product: WinNt, suite: SingleUserTS
+Edition build lab: 26100.1.amd64fre.ge_release.240331-1435
+Debug session time: Fri Dec 11 00:01:56.000 2026 (UTC - 8:00)
+System Uptime: 1 days 0:55:10.011
+Process Uptime: 0 days 0:00:07.000
+...................
+This dump file has a breakpoint exception stored in it.
+The stored exception information can be accessed via .ecxr.
+For analysis of this file, run !analyze -v
+KERNELBASE!wil::details::DebugBreak+0x2:
+00007ffa`38fd36f2 cc              int     3
+0:000> cdb: Reading initial command '!analyze -v; lmv; q'
+...................
+*******************************************************************************
+*                                                                             *
+*                        Exception Analysis                                   *
+*                                                                             *
+*******************************************************************************
+
+
+KEY_VALUES_STRING: 1
+
+    Key  : Analysis.CPU.mSec
+    Value: 1031
+
+    Key  : Analysis.Elapsed.mSec
+    Value: 6387
+
+    Key  : Analysis.IO.Other.Mb
+    Value: 11
+
+    Key  : Analysis.IO.Read.Mb
+    Value: 1
+
+    Key  : Analysis.IO.Write.Mb
+    Value: 100
+
+    Key  : Analysis.Init.CPU.mSec
+    Value: 359
+
+    Key  : Analysis.Init.Elapsed.mSec
+    Value: 1847
+
+    Key  : Analysis.Memory.CommitPeak.Mb
+    Value: 100
+
+    Key  : Analysis.Version.DbgEng
+    Value: 10.0.29617.1000
+
+    Key  : Analysis.Version.Description
+    Value: 10.2604.29.1 amd64fre
+
+    Key  : Analysis.Version.Ext
+    Value: 1.2604.29.1
+
+    Key  : Failure.Bucket
+    Value: BREAKPOINT_80000003_rundll32.exe!CallRunDllFunction
+
+    Key  : Failure.Exception.Code
+    Value: 0x80000003
+
+    Key  : Failure.Exception.IP.Address
+    Value: 0x7ffa38fd36f2
+
+    Key  : Failure.Exception.IP.Module
+    Value: KERNELBASE
+
+    Key  : Failure.Exception.IP.Offset
+    Value: 0x1136f2
+
+    Key  : Failure.Hash
+    Value: {e52b63b9-25f5-ed4c-97ec-b3af459fd649}
+
+    Key  : Failure.ProblemClass.Primary
+    Value: BREAKPOINT
+
+    Key  : Faulting.IP.Type
+    Value: Paged
+
+    Key  : Timeline.OS.Boot.DeltaSec
+    Value: 89710
+
+    Key  : Timeline.Process.Start.DeltaSec
+    Value: 7
+
+    Key  : WER.OS.Branch
+    Value: ge_release
+
+    Key  : WER.OS.Version
+    Value: 10.0.26100.1
+
+    Key  : WER.Process.Version
+    Value: 10.0.26100.9818
+
+
+FILE_IN_CAB:  debugbreak.dmp
+
+CONTEXT:  (.ecxr)
+rax=00007ffa3afe5000 rbx=0000000000000000 rcx=0000000009d30310
+rdx=00007ff7112f0000 rsi=000001184812b790 rdi=0000000009d30310
+rip=00007ffa38fd36f2 rsp=00000012c2fbf678 rbp=00000012c2fbf730
+ r8=000001184812b7be  r9=000000000000000a r10=00000fff475fca01
+r11=0080000000000002 r12=0000000000000000 r13=00007ffa3af90000
+r14=000001184812b7be r15=ffffffffffffffff
+iopl=0         nv up ei pl nz na po cy
+cs=0033  ss=002b  ds=002b  es=002b  fs=0053  gs=002b             efl=00000201
+KERNELBASE!wil::details::DebugBreak+0x2:
+00007ffa`38fd36f2 cc              int     3
+Resetting default scope
+
+EXCEPTION_RECORD:  (.exr -1)
+ExceptionAddress: 00007ffa38fd36f2 (KERNELBASE!wil::details::DebugBreak+0x0000000000000002)
+   ExceptionCode: 80000003 (Break instruction exception)
+  ExceptionFlags: 00000000
+NumberParameters: 1
+   Parameter[0]: 0000000000000000
+
+PROCESS_NAME:  rundll32.exe
+
+ERROR_CODE: (NTSTATUS) 0x80000003 - {EXCEPTION}  Breakpoint  A breakpoint has been reached.
+
+EXCEPTION_CODE_STR:  80000003
+
+EXCEPTION_PARAMETER1:  0000000000000000
+
+STACK_TEXT:  
+00000012`c2fbf678 00007ff7`112f44c1     : 00000000`00000000 00000000`00010003 00000000`00000006 00000000`00000000 : KERNELBASE!wil::details::DebugBreak+0x2
+00000012`c2fbf680 00007ff7`112f84eb     : 00000000`00000000 00000118`4812b790 00000118`4812b790 00000118`4812b790 : rundll32!CallRunDllFunction+0x21
+00000012`c2fbf6c0 00007ff7`112f14f5     : 00000000`00000000 00000000`0000000a 00000000`00000000 00000000`0000000a : rundll32!wWinMain+0x273
+00000012`c2fbf760 00007ffa`3afbdda7     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : rundll32!__scrt_common_main_seh+0x105
+00000012`c2fbf7a0 00007ffa`3b9b9c5c     : 00000000`00000000 00000000`00000000 000004f0`fffffb30 000004d0`fffffb30 : kernel32!BaseThreadInitThunk+0x17
+00000012`c2fbf7d0 00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!RtlUserThreadStart+0x2c
+
+
+STACK_COMMAND: ~0s; .ecxr ; kb
+
+IP_IN_PAGED_CODE: 
+KERNELBASE!wil::details::DebugBreak+2
+00007ffa`38fd36f2 cc              int     3
+
+SYMBOL_NAME:  rundll32!CallRunDllFunction+21
+
+MODULE_NAME: rundll32
+
+IMAGE_NAME:  rundll32.exe
+
+FAILURE_BUCKET_ID:  BREAKPOINT_80000003_rundll32.exe!CallRunDllFunction
+
+OS_VERSION:  10.0.26100.1
+
+BUILDLAB_STR:  ge_release
+
+OSPLATFORM_TYPE:  x64
+
+OSNAME:  Windows 10
+
+IMAGE_VERSION:  10.0.26100.9818
+
+FAILURE_ID_HASH:  {e52b63b9-25f5-ed4c-97ec-b3af459fd649}
+
+Followup:     MachineOwner
+---------
+
+start             end                 module name
+00007ff7`112f0000 00007ff7`11308000   rundll32   (pdb symbols)          c:\blackbox-test\symbols\rundll32.pdb\6D21E6B85DACEEED131C0C1224F78A2F1\rundll32.pdb
+    Loaded symbol image file: C:\Windows\System32\rundll32.exe
+    Mapped memory image file: C:\Windows\System32\rundll32.exe
+    Image path: C:\Windows\System32\rundll32.exe
+    Image name: rundll32.exe
+    Image was built with /Brepro flag.
+    Timestamp:        EB2641D4 (This is a reproducible build file hash, not a timestamp)
+    CheckSum:         00024004
+    ImageSize:        00018000
+    Mapping Form:     Loaded
+    File version:     10.0.26100.9818
+    Product version:  10.0.26100.9818
+    File flags:       0 (Mask 3F)
+    File OS:          40004 NT Win32
+    File type:        1.0 App
+    File date:        00000000.00000000
+    Translations:     0409.04b0
+    Information from resource tables:
+        CompanyName:      Microsoft Corporation
+        ProductName:      Microsoft® Windows® Operating System
+        InternalName:     rundll
+        OriginalFilename: RUNDLL32.EXE
+        ProductVersion:   10.0.26100.9818
+        FileVersion:      10.0.26100.9818 (WinBuild.160101.0800)
+        FileDescription:  Windows host process (Rundll32)
+        LegalCopyright:   © Microsoft Corporation. All rights reserved.
+00007ffa`35920000 00007ffa`359bf000   apphelp    (deferred)             

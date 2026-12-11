@@ -51,6 +51,25 @@ cargo install --locked --git https://github.com/265866/blackbox blackbox
    blackbox status
    ```
 
+4. Check that a crash will leave evidence:
+
+   ```powershell
+   blackbox doctor
+   ```
+
+   It checks the crash dump settings, the page file, the crash key, the service, the recorder and
+   the debugger, and prints the fix for each `WARN` and `FAIL`. Run `blackbox doctor --fix` from
+   the elevated prompt to apply the dump settings it recommends, then restart Windows.
+   [Use blackbox](usage.md#check-that-a-crash-leaves-evidence) explains each check.
+
+5. For dumps to be analyzed, install WinDbg, which provides the debugger `cdb.exe`:
+
+   ```powershell
+   winget install Microsoft.WinDbg
+   ```
+
+   blackbox doesn't install it. Without it, the service still archives each dump.
+
 From a prompt that isn't elevated, `blackbox install` stops with an error that asks for an
 elevated prompt; it doesn't ask Windows to elevate it.
 
@@ -69,5 +88,7 @@ older version then refuses it, so going back means moving it away.
 
 1. From an elevated prompt, run `blackbox uninstall`. It stops and removes the service, its
    event log source and `%ProgramFiles%\blackbox`.
-2. Delete `%ProgramData%\blackbox`, which holds the ring, the incident database and the log, and
-   your `blackbox.exe`.
+2. If you ran `blackbox doctor --fix`, run `blackbox doctor --undo` first to put back the dump
+   settings it changed.
+3. Delete `%ProgramData%\blackbox`, which holds the ring, the incident database, the crash archive,
+   the symbol cache and the log, and your `blackbox.exe`.

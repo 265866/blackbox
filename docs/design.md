@@ -21,8 +21,9 @@ Requirements:
 This version records driverless sources into a disk ring, captures the event log into an
 incident database as it runs, classifies how each Windows session ended, groups the failures
 Windows survived, and keeps a system snapshot per recorder session and the samples before each
-incident. Copies of crash dumps and Windows Error Reporting folders, the ETW buffer that lands in
-crash dumps, dump analysis and the driver-based sensors come later.
+incident. It checks whether a crash will leave a dump (`doctor`), copies the dumps and kernel error
+reports Windows keeps into an archive of its own, and runs the debugger's analysis on each dump.
+The ETW buffer that lands in crash dumps and the driver-based sensors come later.
 
 ## Architecture
 
@@ -30,9 +31,9 @@ Three crates, each with one job:
 
 | Crate | Owns |
 | --- | --- |
-| `blackbox_core` | The data shapes, the sampling schedule, the recorder's threads, the ring format, its writer and its recovery reader, the `status` and `tail` reports, the crash evidence decoders and fingerprints, and the incidents: the event kinds, the boot classifier, the grouping, the system snapshot and its comparison, the SMBIOS memory parser and the incident database. It makes no Windows calls, so every part runs in tests against stand-ins or a temporary database. |
-| `blackbox_win` | Every Win32 and FFI call, and the only crate allowed unsafe code: the sensor sources, the ring file, the timers, Ctrl+C, elevation, the data directory's access rights, the service, the event log reader and subscriptions, Windows' message tables, and the registry, firmware table and drive queries the system snapshot reads. It implements the traits `blackbox_core` defines. |
-| `blackbox` | The command line. It parses arguments, wires the two crates together, and runs the capture thread. |
+| `blackbox_core` | The data shapes, the sampling schedule, the recorder's threads, the ring format, its writer and its recovery reader, the `status` and `tail` reports, the crash evidence decoders and fingerprints, and the incidents: the event kinds, the boot classifier, the grouping, the system snapshot and its comparison, the SMBIOS memory parser and the incident database; `doctor`'s checks and the registry changes it plans; the crash archive's scan, copies, deduplication and budget; and the reading of the debugger's `!analyze -v`. It makes no Windows calls, so every part runs in tests against stand-ins, a temporary database or temporary folders. |
+| `blackbox_win` | Every Win32 and FFI call, and the only crate allowed unsafe code: the sensor sources, the ring file, the timers, Ctrl+C, elevation, the data directory's access rights, the service, the event log reader and subscriptions, Windows' message tables, and the registry, firmware table and drive queries the system snapshot reads, the dump and crash key settings `doctor` reads and writes, the service's state, finding and running the debugger, and the archive folder's access list and the owner checks of what it copies. It implements the traits `blackbox_core` defines. |
+| `blackbox` | The command line. It parses arguments, wires the two crates together, and runs the capture and archive threads. |
 
 ### Data shapes
 
@@ -59,7 +60,8 @@ sampler (100 ms timer) ── copies the board into a sample ─> queue ─> wri
 
 A capture thread beside them reads the event log into the incident database, as
 [Capturing events](#capturing-events) says. It shares nothing with the threads above but the stop
-event.
+event. An archive thread beside it copies dumps and kernel error reports and analyzes the
+dumps, as [The crash archive](#the-crash-archive) says, and shares nothing with them either.
 
 Every source runs on a worker thread of its own: the fast ones every 100 ms, NVML's slow
 channels every second and the NVMe health log every 10 seconds. A worker puts each value on the
@@ -349,12 +351,20 @@ the module's JEDEC speed; an XMP profile, such as the 3600 in this machine's
 | `incident_events` | Which events each incident holds |
 | `incident_samples` | The ring's frames of the 5 minutes before each incident, at 100 ms, and their channels: about 2.6 MB an incident with 70 channels. A program's crash or hang gets none, so the common incidents don't grow the database by gigabytes over a year. |
 | `boots` | Each boot classified, and whether its verdict is settled |
+| `archived_files` | Each file the crash archive knows: its kind, SHA-256, size, time, where Windows kept it, where its copy is, or why it has none |
+| `archive_sources` | Each path the archive has read, with the size and time it had, so an unchanged file isn't read again |
+| `incident_files` | Which archived files each incident holds |
+| `dump_analyses` | What the debugger found in each copied dump, or why it found nothing |
 
-`PRAGMA user_version` holds the schema version, 1. A writer creates the schema in a new
-database; a database at another version, as from a newer blackbox, is refused, never changed,
-and a reader refuses one the recorder hasn't created the schema in. Retention is a year: an incident goes with
-its events and samples a year after its last event, and an event no incident holds a year after
-it was logged. Samples are copied from the ring when an incident is found within the ring's
+`PRAGMA user_version` holds the schema version, 2. A writer creates the schema in a new
+database, and adds version 2's four archive tables to a version 1 database in one transaction;
+version 2 changes none of version 1's tables. A database at a newer version is refused, never
+changed, and a reader refuses one the recorder hasn't created the schema in. A reader opens a
+version 1 database as it is, and shows its incidents without archived files.
+
+Retention is a year: an incident goes with its events and samples a year after its last event,
+and an event no incident holds a year after it was logged. An archived file's link goes with its
+incident; the file's record and copy stay until the budget evicts the copy. Samples are copied from the ring when an incident is found within the ring's
 reach: for the end of the previous session, from the ring as it was before the recorder started
 again; for a failure while recording, once the ring holds the incident's time. A day of 1-second
 averages is left for later.
@@ -366,6 +376,135 @@ same treatment as the ring and the log, and a journal file beside it, such as
 reads as no journal; a journal planted before the directory was secured could otherwise be
 replayed into the database. Users can't add files to the protected directory, so nothing can be
 swapped in between the checks and SQLite's open. Readers open it read-only.
+
+### Checking that a crash leaves evidence
+
+`blackbox doctor` reads the values that decide whether a bug check or a freeze leaves a dump,
+and decides each check in `blackbox_core` from them, so every verdict is tested from given
+values:
+
+| Check | Read from |
+| --- | --- |
+| Dump type, restart, `AlwaysKeepMemoryDump`, `MinidumpsCount`, dump paths, dedicated dump file | `HKLM\SYSTEM\CurrentControlSet\Control\CrashControl`, as Microsoft's "Memory dump file options" documents it |
+| Page file | `ExistingPageFiles` and `PagingFiles` under `Session Manager\Memory Management`; each page file's size from its directory entry; installed memory from `GlobalMemoryStatusEx`; the kernel's pools from `GetPerformanceInfo` |
+| Crash key | `CrashOnCtrlScroll` under each of `kbdhid`, `i8042prt` and `hyperkbd`'s `Parameters`, and `Dump1Keys` and `Dump2Key` under their `crashdump` keys |
+| Service, recorder, debugger, free space | The service control manager, the ring's newest sample and its writer lock, the debugger search below, `GetDiskFreeSpaceExW` on the dump's volume |
+
+A complete dump needs a page file of memory plus 257 MiB, as Microsoft's page file sizing guide
+says. A kernel or automatic dump needs room for the kernel's memory, which no API reports
+whole, so the check compares the page file with the kernel's paged and nonpaged pools now, which
+the dump holds with the rest: twice the pools passes, more than the pools warns, and less fails.
+An automatic dump with a system-managed page file only warns, since Windows grows the page file
+after a crash whose dump didn't fit, losing that crash's dump.
+
+`Dump2Key` is an index into the keyboard drivers' `keyToScanTbl`, which Microsoft prints in
+"Forcing a system crash from the keyboard"; `blackbox_core` holds that table as printed, and names
+each scan code as Microsoft's keyboard scan code specification does, with a value whose top bit is
+set read as the `E0`-prefixed code. Index 15 is scan code `0x0E`, Backspace, and index 124 is
+`SysRq`, which the table leaves 0.
+
+`doctor --fix` changes only `CrashDumpEnabled` (to automatic, when it is none, small or
+undocumented), `MinidumpsCount` (to 50, when Windows keeps its default 5 or fewer),
+`AlwaysKeepMemoryDump` (to 1) and, with `--crash-key` when no driver has a crash key configured,
+`CrashOnCtrlScroll` 1 for `kbdhid` and `i8042prt`. It needs elevation, prints each change with
+the value it replaces, asks on the console unless `--yes`, writes the replaced values to
+`doctor-undo.txt` before the first change, and reads each value back after setting it. A second
+`--fix` keeps the value the first one replaced, so `--undo` returns to what was there before
+either. `--undo` sets each value back, or removes one that wasn't set, then renames the record to
+`doctor-undo.undone.txt`. It refuses a record that names any value but these, so it changes
+nothing `--fix` couldn't have. Microsoft says each of these values takes effect at the next restart.
+
+### The crash archive
+
+The archive runs on a thread of its own in background mode, beside the capture thread, and
+shares nothing with the sampling and the ring writes but the stop event. The capture thread wakes
+it once the database is ready and whenever it saves a `BugCheck` 1001, volmgr 162, `BlueScreen`
+or `LiveKernelEvent` report event; it also looks again every 30 minutes, since Windows Error
+Reporting moves reports from its queue to its archive. Each pass:
+
+1. Lists the files Windows keeps, as `doctor`'s settings name the folders: the `.dmp` files in
+   `MinidumpDir`, those in `LiveKernelReports` (or `LiveKernelReportsPath`) and its folders, every
+   file of each `Kernel_*`, `LiveKernelEvent*` and `BlueScreen*` folder under
+   `%ProgramData%\Microsoft\Windows\WER\ReportQueue` and `ReportArchive`, and `DumpFile`.
+   `%SystemRoot%` is read from `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`, not the
+   environment. Links are never followed. Users can create folders under `ReportQueue` and
+   `ReportArchive`, so a report folder or file not owned by SYSTEM, `TrustedInstaller` or
+   Administrators is left out, and can't fill the archive or push real dumps out of it.
+2. Skips a path read before with the same size and time, without opening it.
+3. Copies each other file of 512 MiB or less into a folder named for its report or the folder
+   Windows keeps it in, hashing it with SHA-256 as it copies. The copy is written under a
+   `.partial` name, and a pass removes `.partial` files a crash left. A file whose size or time
+   changed since the scan, which Windows is still writing, loses its copy and waits for a later
+   pass. A file whose hash the
+   archive holds already keeps only its path, and its partial copy is deleted; only new contents
+   are renamed into place, taking the hash's first 8 digits before the extension when the name
+   is taken. `MEMORY.DMP` and larger files are
+   recorded by size, time and the SHA-256 of their first 64 MiB, which holds the dump's header
+   with its bug check and time, without a copy.
+4. Links each archived file to its incidents: those holding a `BugCheck` 1001 whose dump path
+   names it, or a Windows Error Reporting event whose `AttachedFiles` names it or whose
+   `StorePath` ends with its report folder's name, wherever the folder has moved. A small dump or
+   `MEMORY.DMP` no event names goes with the bug check whose next boot started at most 30 minutes
+   before Windows wrote it.
+5. Deletes the oldest copies, by the time Windows wrote them, past 2 GiB in all, keeping their
+   records so they aren't copied again. Windows' files are only read.
+
+The archive folder gets an access list of its own, SYSTEM and Administrators only, since dumps
+hold kernel memory; the rest of the data directory stays readable by users. In a data directory
+given with `--data-dir`, it keeps the access its directory gives it.
+
+### Dump analysis
+
+After each pass the archive thread runs the console debugger on each copied `.dmp` not analyzed
+yet, one at a time: the small dumps, the live kernel dumps, and a dump a kernel report folder
+holds, which may be the only copy left:
+
+```text
+cdb -z <dump> -y srv*<data dir>\symbols*https://msdl.microsoft.com/download/symbols -c "!analyze -v; lmv; q"
+```
+
+The debugger runs in a child process created at below-normal priority with no window, in the
+symbol cache folder, so it reads no `ntsd.ini` from blackbox's current directory, and is
+killed after 5 minutes, or at once when the recorder stops. A run that is stopped or times out,
+or whose `FAILURE_BUCKET_ID` starts with `WRONG_SYMBOLS`, the debugger's mark of an analysis on
+the wrong symbols, as when the symbol server can't be reached, isn't saved, so the next pass runs
+it again: at the next start, every 30 minutes, and when a crash event arrives. A dump the
+debugger can't read is saved as failed and not run again. `cdb.exe` is the newest x64 WinDbg package Windows records under
+`HKLM\SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\PackageRepository\Packages`,
+whose `Path` holds `amd64\cdb.exe`, and only when its real path, every link followed, is inside
+a `Microsoft.WinDbg_*_x64__8wekyb3d8bbwe` folder under `%ProgramFiles%\WindowsApps`; blackbox
+then runs that resolved path. The service runs it as SYSTEM, and with Developer Mode on a user
+can register a package of their own under WinDbg's name at a folder or link they control, while
+only `TrustedInstaller` can change `WindowsApps`. The Windows SDK's debugger isn't used: a check
+that accepted debuggers elsewhere under `Program Files` could be passed, since some folders there
+are writable by every user. The debugger is looked up again before each analysis pass, so a
+WinDbg update, which removes the old version's folder, doesn't stop analysis. blackbox installs nothing. A user-mode
+dump took 8 seconds on this machine with a
+cold symbol cache, downloading 100 MB of symbols; kernel dumps haven't been timed, since reading
+them needs elevation. Downloading symbols tells Microsoft's symbol server the names
+and build IDs of the modules in the dump, and nothing else blackbox does goes off the machine.
+
+The output is read generically: each `KEY: value` line of `!analyze -v` by its key, and the
+symbol after the last ` : ` of each `STACK_TEXT` frame, so no address goes in; a line there
+without one, such as a warning about the unwind, is no frame. It keeps
+`BUGCHECK_CODE` and `BUGCHECK_P1` to `P4`, `EXCEPTION_CODE_STR`, `FAILURE_BUCKET_ID`,
+`MODULE_NAME`, `IMAGE_NAME`, `IMAGE_VERSION` (or `lmv`'s `File version` of the module when
+`!analyze` leaves it out), `PROCESS_NAME`, `SYMBOL_NAME` and the top 10 frames. An incident's
+search string gains its first analyzed dump's failure bucket, then its module and version, each
+left out when it holds a run of 12 or more hexadecimal digits, which an x64 address always has
+and a status code such as `80000003` doesn't. They are added when the
+incident is read, not stored, since a boot's incident is rewritten as late evidence arrives.
+The grouping key stays the stored one, which groups the incidents, and `show` prints the dump's
+parts on a line of their own, `From the dump:`, beside it.
+
+### What needs administrator rights
+
+| Needs elevation | Works without |
+| --- | --- |
+| Reading `C:\Windows\Minidump`'s files, `LiveKernelReports`, the kernel report folders' contents and `MEMORY.DMP`; `doctor --fix` and `--undo`; `analyze` on a dump in a Windows folder | `doctor`'s checks; listing `Minidump` and the report folders' names; `analyze` on a dump the account can read |
+
+The service runs as SYSTEM, so it archives everything. `blackbox run` from a prompt that isn't
+elevated archives what it can read, and logs one warning per pass that names what it couldn't.
 
 ## Decisions
 
@@ -511,3 +650,18 @@ Hashing the key gives every channel a fixed id without a registry, so frames fro
 session still decode when the catalog changed, such as after a GPU was swapped. A source with a
 channel whose key hashes like another's is left out, and `blackbox status` shows it as failed
 with the reason.
+
+### The console debugger for analysis
+
+`!analyze -v` is Microsoft's own triage, with the failure bucket that other reports of a crash
+share, and no library reimplements it. Running `cdb.exe` from an installed WinDbg keeps the
+debugger out of the program: Microsoft's redistribution terms for `dbgeng.dll` are unclear, and a
+child process that hangs or crashes on a damaged dump takes nothing else down and can be killed.
+Its text output is read by key, so a new `!analyze` field changes nothing.
+
+### SHA-256 through `sha2`
+
+The archive deduplicates by content, which needs a hash no one can collide on purpose, since
+users can put files in the error report folders it reads. `sha2` is RustCrypto's pure-Rust
+SHA-256, and it and its dependencies are under MIT or Apache-2.0, which `deny.toml` accepts
+already. It brings no proc macro.

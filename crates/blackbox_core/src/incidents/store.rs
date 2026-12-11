@@ -11,6 +11,7 @@ use crate::incidents::event_kind::EventKind;
 use crate::incidents::incident::{Incident, IncidentDetail, PendingSamples, SnapshotChanges};
 use crate::incidents::incident_class::IncidentClass;
 use crate::incidents::span::Span;
+use crate::incidents::store_archive;
 use crate::incidents::store_error::StoreError;
 use crate::incidents::stored_event::StoredEvent;
 use crate::incidents::system_snapshot::{CPU_MICROCODE, CPU_SIGNATURE, SystemSnapshot};
@@ -122,8 +123,14 @@ const SCHEMA_V1: &str = "CREATE TABLE bookmarks (
 /// the ring for each incident.
 #[derive(Debug)]
 pub struct Store {
-    connection: Connection,
+    pub(super) connection: Connection,
+    /// The schema version: 1 for a database a reader found before the recorder added the
+    /// archive, else [`SCHEMA_VERSION`].
+    pub(super) version: i64,
 }
+
+/// The schema version this build writes.
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// What a command does with the database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,8 +177,11 @@ impl Store {
             .busy_timeout(Duration::from_secs(5))
             .and_then(|()| connection.pragma_update(None, "foreign_keys", true))
             .map_err(StoreError::sqlite("setting up the connection"))?;
-        let mut store = Self { connection };
-        store.create_schema(path, access)?;
+        let mut store = Self {
+            connection,
+            version: 0,
+        };
+        store.version = store.create_schema(path, access)?;
         Ok(store)
     }
 
@@ -186,29 +196,42 @@ impl Store {
             .map_err(StoreError::sqlite("reading the schema version"))
     }
 
-    fn create_schema(&mut self, path: &Path, access: StoreAccess) -> Result<(), StoreError> {
-        match (self.schema_version()?, access) {
-            (1, _) => Ok(()),
-            (0, StoreAccess::Write) => {
-                let action = "creating the schema";
-                let transaction = self
-                    .connection
-                    .transaction()
-                    .map_err(StoreError::sqlite(action))?;
-                transaction
-                    .execute_batch(SCHEMA_V1)
-                    .and_then(|()| transaction.pragma_update(None, "user_version", 1))
-                    .and_then(|()| transaction.commit())
-                    .map_err(StoreError::sqlite(action))
+    /// Brings the schema to [`SCHEMA_VERSION`] for a writer, creating it or adding version 2 to
+    /// a version 1 database in one transaction, and returns the version the database is at. A
+    /// reader leaves a version 1 database as it is, without the archive.
+    fn create_schema(&mut self, path: &Path, access: StoreAccess) -> Result<i64, StoreError> {
+        let steps = match (self.schema_version()?, access) {
+            (SCHEMA_VERSION, _) => return Ok(SCHEMA_VERSION),
+            (1, StoreAccess::Read) => return Ok(1),
+            (1, StoreAccess::Write) => [store_archive::SCHEMA_V2].as_slice(),
+            (0, StoreAccess::Write) => [SCHEMA_V1, store_archive::SCHEMA_V2].as_slice(),
+            (0, StoreAccess::Read) => {
+                return Err(StoreError::Missing {
+                    path: path.display().to_string(),
+                });
             }
-            (0, StoreAccess::Read) => Err(StoreError::Missing {
-                path: path.display().to_string(),
-            }),
-            (found, _) => Err(StoreError::NewerSchema {
-                found,
-                supported: 1,
-            }),
+            (found, _) => {
+                return Err(StoreError::NewerSchema {
+                    found,
+                    supported: SCHEMA_VERSION,
+                });
+            }
+        };
+        let action = "creating the schema";
+        let transaction = self
+            .connection
+            .transaction()
+            .map_err(StoreError::sqlite(action))?;
+        for step in steps {
+            transaction
+                .execute_batch(step)
+                .map_err(StoreError::sqlite(action))?;
         }
+        transaction
+            .pragma_update(None, "user_version", SCHEMA_VERSION)
+            .and_then(|()| transaction.commit())
+            .map_err(StoreError::sqlite(action))?;
+        Ok(SCHEMA_VERSION)
     }
 
     /// The bookmark saved for `channel`, as `EvtRender` writes one.
@@ -541,10 +564,16 @@ impl Store {
                 IncidentRow::read,
             )
             .and_then(Iterator::collect);
-        rows.map_err(StoreError::sqlite(action))?
+        let mut incidents = rows
+            .map_err(StoreError::sqlite(action))?
             .into_iter()
             .map(IncidentRow::into_incident)
-            .collect()
+            .collect::<Result<Vec<Incident>, StoreError>>()?;
+        for incident in &mut incidents {
+            Self::add_analysis_to(&self.connection, self.version, incident)
+                .map_err(StoreError::sqlite(action))?;
+        }
+        Ok(incidents)
     }
 
     /// Everything about the incident `id`, or `None` when there is no such incident, read in one
@@ -574,7 +603,10 @@ impl Store {
         };
         let snapshot_id = row.snapshot_id;
         let first = row.first_us;
-        let incident = row.into_incident()?;
+        let mut incident = row.into_incident()?;
+        Self::add_analysis_to(&read, self.version, &mut incident)
+            .map_err(StoreError::sqlite(action))?;
+        let files = self.incident_files(id)?;
         let mut statement = read
             .prepare(
                 "SELECT events.id FROM incident_events \
@@ -615,6 +647,7 @@ impl Store {
             changes,
             catalog: samples.catalog,
             frames: samples.frames,
+            files,
         }))
     }
 }

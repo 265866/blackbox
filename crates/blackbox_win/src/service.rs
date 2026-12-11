@@ -5,6 +5,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use blackbox_core::STOP_DEADLINE;
+use blackbox_core::doctor::ServiceState as InstalledService;
 use windows_service::service::{
     ServiceAccess, ServiceAction, ServiceActionType, ServiceControl, ServiceControlAccept,
     ServiceErrorControl, ServiceExitCode, ServiceFailureActions, ServiceFailureResetPeriod,
@@ -223,4 +224,37 @@ pub fn uninstall_service() -> Result<bool, windows_service::Error> {
     }
     service.delete()?;
     Ok(true)
+}
+
+/// The blackbox service's state, which any account may ask the service control manager.
+#[must_use]
+pub fn service_state() -> InstalledService {
+    let manager = match ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+    {
+        Ok(manager) => manager,
+        Err(error) => return InstalledService::Unknown(error.to_string()),
+    };
+    let service = match manager.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS) {
+        Ok(service) => service,
+        Err(error) => {
+            if let windows_service::Error::Winapi(io_error) = &error
+                && io_error.raw_os_error() == i32::try_from(ERROR_SERVICE_DOES_NOT_EXIST).ok()
+            {
+                return InstalledService::NotInstalled;
+            }
+            return InstalledService::Unknown(error.to_string());
+        }
+    };
+    match service.query_status() {
+        Ok(status) => match status.current_state {
+            ServiceState::Running => InstalledService::Running,
+            ServiceState::Stopped => InstalledService::Other("stopped".to_owned()),
+            ServiceState::StartPending => InstalledService::Other("starting".to_owned()),
+            ServiceState::StopPending => InstalledService::Other("stopping".to_owned()),
+            ServiceState::Paused => InstalledService::Other("paused".to_owned()),
+            ServiceState::PausePending => InstalledService::Other("pausing".to_owned()),
+            ServiceState::ContinuePending => InstalledService::Other("resuming".to_owned()),
+        },
+        Err(error) => InstalledService::Unknown(error.to_string()),
+    }
 }

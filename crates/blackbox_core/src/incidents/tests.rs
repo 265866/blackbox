@@ -12,6 +12,7 @@ use rusqlite::{Connection, ffi};
 
 use crate::channel::{Channel, ChannelId, Prominence};
 use crate::decode::{EventMessage, EventRecord, NoMessages};
+use crate::dumps::{ArchiveKind, NewArchivedFile};
 use crate::incidents::{
     BootPass, CapturedEvent, Incident, IncidentClass, IncidentReport, Store, StoreAccess,
     StoreError, SystemSnapshot,
@@ -281,6 +282,101 @@ fn a_bug_check_with_its_dump_is_one_incident_of_its_events() {
         "{:?}",
         incident.reasons
     );
+}
+
+/// `BugCheck` 1001's `param2` names the `MEMORY.DMP` it read, which links whenever Windows wrote
+/// it; a small dump no event names links to the bug check whose next boot started at most 30
+/// minutes before Windows wrote it.
+#[test]
+fn a_bug_checks_dumps_link_by_param2_and_by_the_boot_they_follow() {
+    let dir = scratch("dump-links");
+    let mut store = open(&dir);
+    let fields = restart_fields(26, "0x9696", ZERO_RESTART, "false");
+    let bug_check = Fixture {
+        provider: "Microsoft-Windows-WER-SystemErrorReporting",
+        id: 1001,
+        level: 2,
+        time: "2026-12-01T12:00:20.0000000Z",
+        record: 104,
+        data: "<Data Name='param1'>0x0000001a (0x0000000000009696, 0xffffa500301857f0, \
+               0x0000000000000000, 0x0000000000000000)</Data>\
+               <Data Name='param2'>C:\\Windows\\MEMORY.DMP</Data>\
+               <Data Name='param3'>00000000-0000-0000-0000-000000000001</Data>",
+    };
+    Timeline {
+        before: &[],
+        after: &[restart(&fields), bug_check],
+    }
+    .store(&mut store);
+    store
+        .classify_boots(&pass(None, NOW))
+        .expect("the boots classify");
+    let incidents = store.incidents(None).expect("incidents list");
+    let [incident] = incidents.as_slice() else {
+        panic!("one incident for the crash: {incidents:?}");
+    };
+    let files = [
+        (
+            ArchiveKind::MemoryDump,
+            r"C:\Windows\MEMORY.DMP",
+            "2026-12-01T09:00:00Z",
+        ),
+        (
+            ArchiveKind::Minidump,
+            r"C:\Windows\Minidump\120126-1.dmp",
+            "2026-12-01T12:10:00Z",
+        ),
+        (
+            ArchiveKind::Minidump,
+            r"C:\Windows\Minidump\120126-2.dmp",
+            "2026-12-01T12:31:00Z",
+        ),
+        (
+            ArchiveKind::Minidump,
+            r"C:\Windows\Minidump\120126-0.dmp",
+            "2026-12-01T11:59:00Z",
+        ),
+        (
+            ArchiveKind::LiveKernelDump,
+            r"C:\Windows\LiveKernelReports\a.dmp",
+            "2026-12-01T12:10:00Z",
+        ),
+    ];
+    for (index, (kind, source, modified)) in files.into_iter().enumerate() {
+        store
+            .record_archived(
+                &NewArchivedFile {
+                    kind,
+                    source: source.to_owned(),
+                    stored: None,
+                    size: 10,
+                    modified: at(modified),
+                    hash: format!("{index:064}"),
+                    hashed_bytes: None,
+                    note: None,
+                },
+                at(NOW),
+            )
+            .expect("records");
+    }
+    store.link_archived_files().expect("links");
+    let linked: Vec<String> = store
+        .incident_files(incident.id)
+        .expect("reads")
+        .into_iter()
+        .map(|file| file.source)
+        .collect();
+    assert_eq!(
+        linked,
+        vec![
+            r"C:\Windows\Minidump\120126-1.dmp",
+            r"C:\Windows\MEMORY.DMP"
+        ],
+        "the small dump written 10 minutes after the boot, and MEMORY.DMP by param2; not one \
+         written 31 minutes after or before the boot, nor a live dump"
+    );
+    drop(store);
+    fs::remove_dir_all(&dir).expect("the test directory should be removable");
 }
 
 #[test]
@@ -1307,7 +1403,7 @@ fn the_schema_is_created_once_and_a_reader_refuses_what_it_doesnt_know() {
     let dir = scratch("schema");
     let path = dir.join("blackbox.db");
     let store = Store::open(&path, StoreAccess::Write).expect("creates");
-    assert_eq!(store.schema_version().expect("reads"), 1, "version 1");
+    assert_eq!(store.schema_version().expect("reads"), 2, "version 2");
     drop(store);
     assert!(
         Store::open(&path, StoreAccess::Read).is_ok(),
@@ -1315,14 +1411,14 @@ fn the_schema_is_created_once_and_a_reader_refuses_what_it_doesnt_know() {
     );
     let newer = dir.join("newer.db");
     Connection::open(&newer)
-        .and_then(|connection| connection.pragma_update(None, "user_version", 2))
+        .and_then(|connection| connection.pragma_update(None, "user_version", 3))
         .expect("a database from a newer blackbox");
     assert!(
         matches!(
             Store::open(&newer, StoreAccess::Write),
             Err(StoreError::NewerSchema {
-                found: 2,
-                supported: 1
+                found: 3,
+                supported: 2
             })
         ),
         "a database from a newer blackbox is refused, not changed"
@@ -1480,5 +1576,52 @@ fn a_program_crash_or_hang_gets_no_samples_copied() {
         "only the hardware error's samples are copied"
     );
     drop(store);
+    fs::remove_dir_all(&dir).expect("the test directory should be removable");
+}
+
+/// The version 1 schema as the released blackbox created it, with one incident, for the
+/// migration test.
+const VERSION_1_DATABASE: &str = "CREATE TABLE incidents (
+        id INTEGER PRIMARY KEY, class TEXT NOT NULL, first_us INTEGER NOT NULL,
+        last_us INTEGER NOT NULL, count INTEGER NOT NULL, summary TEXT NOT NULL,
+        search TEXT NOT NULL, grouping_key TEXT NOT NULL, reasons TEXT NOT NULL,
+        origin TEXT UNIQUE, boot_us INTEGER, gap_us INTEGER, snapshot_id INTEGER,
+        samples_until_us INTEGER
+    ) STRICT;
+    INSERT INTO incidents (class, first_us, last_us, count, summary, search, grouping_key,
+        reasons) VALUES ('hardware_error', 1, 1, 1, 'A summary', 'Search', 'key', 'why');
+    PRAGMA user_version = 1;";
+
+#[test]
+fn a_version_1_database_gains_the_archive_for_a_writer_and_stays_for_a_reader() {
+    let dir = scratch("migration");
+    let path = dir.join("blackbox.db");
+    Connection::open(&path)
+        .and_then(|connection| connection.execute_batch(VERSION_1_DATABASE))
+        .expect("a version 1 database");
+    let reader = Store::open(&path, StoreAccess::Read).expect("a reader opens version 1");
+    assert_eq!(reader.schema_version().expect("reads"), 1, "unchanged");
+    assert_eq!(
+        reader.incident_files(1).expect("reads").len(),
+        0,
+        "no archive yet"
+    );
+    assert!(
+        matches!(reader.pending_analyses(), Err(StoreError::NoArchive)),
+        "the archive's queries say why they can't run"
+    );
+    drop(reader);
+    let writer = Store::open(&path, StoreAccess::Write).expect("a writer migrates");
+    assert_eq!(writer.schema_version().expect("reads"), 2, "version 2");
+    assert_eq!(
+        writer.incidents(None).expect("lists").len(),
+        1,
+        "the incident stays"
+    );
+    assert!(
+        writer.pending_analyses().expect("reads").is_empty(),
+        "the archive is empty"
+    );
+    drop(writer);
     fs::remove_dir_all(&dir).expect("the test directory should be removable");
 }

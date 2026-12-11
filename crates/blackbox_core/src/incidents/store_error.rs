@@ -44,6 +44,13 @@ pub enum StoreError {
         /// The value.
         value: String,
     },
+    /// A reader opened a database the recorder hasn't brought to version 2 yet, which has no
+    /// crash archive.
+    #[error(
+        "the incident database predates the crash archive; start the recorder (or the service) \
+         with this version to add it"
+    )]
+    NoArchive,
 }
 
 impl StoreError {

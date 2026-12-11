@@ -1,8 +1,9 @@
 # Use blackbox
 
 This page is for someone who has blackbox installed and wants to record, check the recorder,
-find out how the machine went down, read what the hardware did before it, and decode what
-Windows recorded about it. It covers every command and where the files live.
+check that a crash will leave evidence, find out how the machine went down, read what the
+hardware did before it, decode what Windows recorded about it, and analyze its dumps. It covers
+every command and where the files live.
 [Install](install.md) covers getting the program.
 
 The commands are for PowerShell or Command Prompt.
@@ -52,6 +53,62 @@ one fails with `another blackbox recorder is already writing`.
 left out, with a warning that names it, and the other channels and the sampling go on. The
 System, Application and Kernel Plug and Play Device Management channels are readable without
 elevation.
+
+## Check that a crash leaves evidence
+
+A blue screen leaves a dump only when Windows is set up to write one, and a freeze leaves one
+only when you can trigger a crash from the keyboard. `blackbox doctor` checks both, and the rest
+of what a crash needs to leave evidence. It needs no elevation and changes nothing.
+
+1. Run the checks:
+
+   ```powershell
+   blackbox doctor
+   ```
+
+   Each check prints `OK`, `WARN` or `FAIL`, what it found, what that means, and for a `WARN` or
+   `FAIL` the exact fix:
+
+   ```text
+   WARN  Small dumps kept: 5 (MinidumpsCount)
+         Windows deletes the oldest small dump past 5, so a run of crashes erases the dumps of the first ones. 50 is recommended.
+         Fix: `blackbox doctor --fix`, or run `reg add "HKLM\SYSTEM\CurrentControlSet\Control\CrashControl" /v MinidumpsCount /t REG_DWORD /d 50 /f` elevated
+   OK    Crash key: hold right Ctrl and press Backspace twice on USB keyboards (kbdhid, from crashdump)
+   ```
+
+2. To apply the dump settings it recommends, open Terminal with **Run as administrator** and
+   run:
+
+   ```powershell
+   blackbox doctor --fix
+   ```
+
+   It prints each registry value it will set, with its value now, and asks `Apply these changes?
+   [y/N]`. Add `--yes` to skip the question. Add `--crash-key` to also turn on the default crash
+   key, right Ctrl + Scroll Lock twice, for USB and PS/2 keyboards, when no crash key is
+   configured. It changes only the dump type, the number of small dumps kept,
+   `AlwaysKeepMemoryDump` and, with `--crash-key`, `CrashOnCtrlScroll`, and deletes nothing.
+
+3. Restart Windows. Every change takes effect after a restart.
+
+To put back the values `--fix` replaced, run `blackbox doctor --undo` from an elevated prompt,
+then restart. `--fix` keeps them in `doctor-undo.txt` in the data directory.
+
+| Check | `OK` when |
+| --- | --- |
+| Crash dump type | `CrashDumpEnabled` is automatic (7), kernel (2), complete (1) or active. Small (3) warns: it lacks the kernel memory that shows what the drivers were doing. None (0) fails. |
+| Keep MEMORY.DMP when space is low | `AlwaysKeepMemoryDump` is 1, so Windows keeps `MEMORY.DMP` at the next boot even on a full disk. |
+| Small dumps kept | `MinidumpsCount` is above Windows' default of 5. |
+| Page file for the dump | The boot volume has a page file, or `DedicatedDumpFile` is set, large enough for the dump type: memory plus 257 MiB for a complete dump, and at least twice the kernel's pools now for a kernel or automatic one. |
+| Crash key | A keyboard driver has `CrashOnCtrlScroll` or a `crashdump` combination. It names the combination, decoded from `Dump1Keys` and `Dump2Key` with Microsoft's scan code table. |
+| blackbox service | It is installed and running. |
+| Recorder | A recorder writes the ring, and its newest sample is at most 5 seconds old. |
+| Debugger for dump analysis | The WinDbg app, which provides `cdb.exe`, is installed from the Store or with `winget install Microsoft.WinDbg`. |
+| Free space for MEMORY.DMP | The dump's volume has room for the dump at the next boot. |
+
+A crash key works from the restart after it was set. A PS/2 keyboard works in more freezes than
+a USB one, since its driver runs at a higher interrupt level, and no keyboard works in a freeze
+with interrupts masked.
 
 ## Find out what went wrong
 
@@ -216,6 +273,48 @@ itself names it, and leaves the research to you.
 | `BugCheck` 1001 | The bug check code and its four parameters, named from Windows' own message table |
 | Kernel-Power 41 | The bug check before the restart, if any, and whether the power button was pressed or held |
 
+## Keep and analyze the dumps
+
+Windows overwrites `MEMORY.DMP` at the next crash, deletes small dumps past `MinidumpsCount`,
+and keeps one full live kernel dump per 5 days. So the service copies new crash evidence into
+its own archive, `%ProgramData%\blackbox\archive`, when it starts and whenever an event about a
+dump or a kernel report arrives:
+
+- the small dumps in `MinidumpDir`;
+- the `.dmp` files in `LiveKernelReports` and its folders;
+- the files of Windows Error Reporting's kernel report folders, `Kernel_*`, `LiveKernelEvent*`
+  and `BlueScreen*`, queued or archived, under `%ProgramData%\Microsoft\Windows\WER`.
+
+Each copy goes in a folder named for its report or the folder Windows keeps it in, such as
+`archive\Minidump`, and the incident links to it. A file whose contents the archive already
+holds isn't copied again. `MEMORY.DMP`, and any file larger than 512 MiB, isn't copied: the incident records
+its path, size, time and the SHA-256 of its first 64 MiB. The copies take at most 2 GiB; past
+that, the oldest copies are deleted, and their records stay. Windows' own files are only read,
+never changed or deleted. Only SYSTEM and Administrators can read the archive, since dumps hold
+kernel memory.
+
+When WinDbg is installed, the service then runs the debugger's `!analyze -v` on each copied
+dump, one at a time, in the background, at below-normal priority, with a 5-minute limit. `show`
+prints each archived file with the bug check, failure bucket, faulting module, image and version,
+process and the top of the stack, and the incident's `Search:` line gains the failure bucket and
+the module and version. A run that can't load the right symbols, such as before the network is
+up, or that runs out of time is tried again at the next pass.
+
+Reading Windows' dump and report folders needs administrator rights. `blackbox run` from a prompt
+that isn't elevated logs a warning that names what it couldn't read, and goes on recording.
+
+To analyze any dump yourself, such as one you copied from another machine:
+
+```powershell
+blackbox analyze C:\dumps\102926-16812-01.dmp
+```
+
+It prints the same fields, and the words it would add to a search. The first run downloads the
+symbols it needs from Microsoft's symbol server, which can take minutes; later runs read them
+from the cache. From a prompt that isn't elevated, the cache is `%LOCALAPPDATA%\blackbox\symbols`.
+Analyzing a dump in `C:\Windows\Minidump` needs an elevated prompt, since only administrators can
+read it.
+
 ## Commands
 
 | Command | Does |
@@ -226,6 +325,8 @@ itself names it, and leaves the research to you.
 | `blackbox decode [--since DAYS] [--json]` | Decodes the WHEA errors, bug checks and unexpected restarts in the System log, oldest first, each with a search fingerprint. Without `--since` it reads the whole log. |
 | `blackbox incidents [--since DAYS]` | Lists the incidents the recorder found, oldest first: each one's time, class, count, summary and search fingerprint. Without `--since` it lists all of them. |
 | `blackbox show ID` | Prints one incident in full: why it got its class, its events, the system snapshot and what changed since the incident before, and the samples of the minute before it. |
+| `blackbox doctor [--fix [--crash-key] [--yes]] [--undo]` | Checks whether a crash or freeze will leave evidence and prints the fix for each problem. `--fix` applies the recommended dump settings and `--undo` puts the previous values back; both need an elevated prompt. |
+| `blackbox analyze DUMP` | Runs the debugger's `!analyze -v` on a dump and prints the bug check, failure bucket, faulting module and version, process and stack. Needs WinDbg. |
 | `blackbox install` | Copies the program to `%ProgramFiles%\blackbox`, registers that copy as the service and starts it. Needs an elevated prompt. |
 | `blackbox uninstall` | Stops and removes the service and the copy, keeping the ring and log. Needs an elevated prompt. |
 | `blackbox service` | The service's entry point. The service control manager runs it; from a prompt it fails. |
@@ -239,7 +340,10 @@ on an error, which it prints after `error:`, and 2 on a usage mistake.
 | --- | --- |
 | `%ProgramData%\blackbox\ring.bin` | The ring: the newest 34 minutes or so of samples, in 32 MiB. |
 | `%ProgramData%\blackbox\blackbox.log` | The service's log, moved to `blackbox.log.old` once it passes 10 MiB. |
-| `%ProgramData%\blackbox\blackbox.db` | The incident database: the captured events, the incidents, a system snapshot per recorder session, and 5 minutes of samples before each incident. |
+| `%ProgramData%\blackbox\blackbox.db` | The incident database: the captured events, the incidents, a system snapshot per recorder session, 5 minutes of samples before each incident, the archived files and their analyses. |
+| `%ProgramData%\blackbox\archive` | Copies of dumps and kernel error reports, at most 2 GiB. Only SYSTEM and Administrators can read it. |
+| `%ProgramData%\blackbox\symbols` | The debugger's symbol cache. |
+| `%ProgramData%\blackbox\doctor-undo.txt` | The values `doctor --fix` replaced, which `doctor --undo` puts back. |
 
 `blackbox run` logs to the console instead. With `--data-dir`, the ring and the database are in
 that directory.

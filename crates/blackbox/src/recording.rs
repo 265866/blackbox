@@ -1,11 +1,13 @@
 use std::error::Error;
 use std::path::PathBuf;
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use blackbox_core::{DEFAULT_RING_BLOCKS, RecordSummary, Recorder, RingSnapshot, SystemClock};
 use blackbox_win::{OpenedSources, RingFile, ServiceExit, StopEvent};
 
+use crate::archiving::{self, ArchiveStart};
 use crate::capture::{self, CaptureStart, PreviousRecording};
 use crate::data_location::{DataLocation, DataUse};
 use crate::logging;
@@ -109,17 +111,33 @@ fn record(
             PreviousRecording::default()
         }
     };
+    let (archive_wake, wake) = mpsc::channel();
     let capture = capture::spawn(CaptureStart {
         database: location.database(),
         access: location.file_access(),
         ring: location.ring(),
         previous,
         stop: stop.try_clone()?,
+        archive_wake: Some(archive_wake),
     });
     let capture = match capture {
         Ok(handle) => Some(handle),
         Err(error) => {
             tracing::error!(%error, "the capture thread couldn't start; recording without it");
+            None
+        }
+    };
+    let archive = archiving::spawn(ArchiveStart {
+        database: location.database(),
+        data_dir: location.dir().to_owned(),
+        access: location.file_access(),
+        wake,
+        stop: stop.try_clone()?,
+    });
+    let archive = match archive {
+        Ok(handle) => Some(handle),
+        Err(error) => {
+            tracing::error!(%error, "the archive thread couldn't start; recording without it");
             None
         }
     };
@@ -134,6 +152,9 @@ fn record(
             tracing::error!(%error, "the capture thread couldn't be told to stop");
         }
         capture::join(handle);
+    }
+    if let Some(handle) = archive {
+        archiving::join(handle);
     }
     Ok(summary?)
 }

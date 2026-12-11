@@ -17,6 +17,7 @@ mod incident_report;
 mod memory_module;
 mod span;
 mod store;
+mod store_archive;
 mod store_error;
 mod stored_event;
 mod system_snapshot;
@@ -35,7 +36,8 @@ pub use incident_report::{IncidentList, IncidentReport};
 pub use memory_module::MemoryModule;
 pub use span::Span;
 pub use store::{
-    BootPass, REPEAT_WINDOW, RETENTION, RING_REACH, SAMPLE_WINDOW, SETTLE, Store, StoreAccess,
+    BootPass, REPEAT_WINDOW, RETENTION, RING_REACH, SAMPLE_WINDOW, SCHEMA_VERSION, SETTLE, Store,
+    StoreAccess,
 };
 pub use store_error::StoreError;
 pub use stored_event::StoredEvent;
