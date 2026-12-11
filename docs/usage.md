@@ -104,6 +104,7 @@ then restart. `--fix` keeps them in `doctor-undo.txt` in the data directory.
 | blackbox service | It is installed and running. |
 | Recorder | A recorder writes the ring, and its newest sample is at most 5 seconds old. |
 | Debugger for dump analysis | The WinDbg app, which provides `cdb.exe`, is installed from the Store or with `winget install Microsoft.WinDbg`. |
+| PawnIO CPU sensors | From an elevated prompt, the PawnIO driver is installed and a worker loads its module and lists the CPU channels it reads. Without elevation, the driver being installed is enough, since an elevated recorder, such as the service, can use it. `pawnio = off` in `blackbox.conf` is `OK` too. PawnIO is optional, so a missing driver warns, with the install command; an invalid `blackbox.conf` warns; a driver that fails is `FAIL`. See [CPU registers through PawnIO](#cpu-registers-through-pawnio). |
 | Free space for MEMORY.DMP | The dump's volume has room for the dump at the next boot. |
 
 A crash key works from the restart after it was set. A PS/2 keyboard works in more freezes than
@@ -444,7 +445,8 @@ To add them:
 2. Restart the recorder: `Restart-Service blackbox` from the elevated prompt for the service, or
    start `blackbox run` again from an elevated prompt.
 3. Check `blackbox status`. `pawnio` lists its channels, the driver's version and what a read
-   costs. Without the driver it says `absent` and how to install it.
+   costs. Without the driver it says `absent` and how to install it. `blackbox doctor` from an
+   elevated prompt starts a worker and says how many channels it reads.
 
 blackbox only reads. It calls only the read functions of the two PawnIO modules it carries,
 `IntelMSR` and `AMDFamily17`, and those modules only read the registers they list. Every driver

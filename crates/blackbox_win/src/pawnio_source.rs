@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::Builder;
 use std::time::{Duration, Instant};
 
+use blackbox_core::doctor::PawnioState;
 use blackbox_core::pawnio::{
     Handshake, HandshakeReader, Lane, PlannedChannel, WorkerLine, WorkerRequest,
 };
@@ -94,56 +95,14 @@ impl PawnioSource {
 fn open_link(
     setting: Result<PawnioSetting, String>,
 ) -> Result<Vec<OpenedSource<PawnioSource>>, SourceState> {
-    match setting {
-        Ok(PawnioSetting::On) => {}
-        Ok(PawnioSetting::Off) => {
-            return Err(SourceState::Absent {
-                reason: format!("turned off by `pawnio = off` in {SETTINGS_FILE}"),
-            });
-        }
-        Err(reason) => {
-            return Err(SourceState::Failed {
-                reason: format!("left off, since {reason}"),
-            });
-        }
-    }
-    match PawnioModule::probe() {
-        DeviceState::Usable => {}
-        DeviceState::NotInstalled => {
-            return Err(SourceState::Absent {
-                reason: INSTALL_HINT.to_owned(),
-            });
-        }
-        DeviceState::NeedsElevation => {
-            return Err(SourceState::Absent {
-                reason: "the PawnIO driver is installed, but only an elevated recorder, such as \
-                         the service, can use it"
-                    .to_owned(),
-            });
-        }
-        DeviceState::Unusable(error) => {
-            return Err(SourceState::Failed {
-                reason: format!("the PawnIO device didn't open: {error}"),
-            });
-        }
-    }
-    let failed = |reason: String| SourceState::Failed { reason };
-    let exe = env::current_exe()
-        .map_err(|error| failed(format!("the program's own path is unknown: {error}")))?;
-    let job = match KillOnCloseJob::try_new() {
-        Ok(job) => Some(job),
-        Err(error) => {
-            tracing::warn!(%error, "the PawnIO worker will run without a job to end it with the recorder");
-            None
-        }
-    };
-    let Started { worker, handshake } =
-        Worker::start(&exe, job.as_ref()).map_err(|failure| failed(failure.reason))?;
-    let (channels, detail) = match handshake {
-        Handshake::Ready { channels, detail } => (channels, detail),
-        Handshake::Absent { reason } => return Err(SourceState::Absent { reason }),
-        Handshake::Failed { reason } => return Err(SourceState::Failed { reason }),
-    };
+    let ready = start_first_worker(setting).map_err(Refusal::source_state)?;
+    let ReadyWorker {
+        exe,
+        job,
+        worker,
+        channels,
+        detail,
+    } = ready;
     let link = Link {
         exe,
         job,
@@ -220,6 +179,122 @@ fn sources_of(
         });
     }
     Ok(opened)
+}
+
+/// What `blackbox doctor` reports about `PawnIO` for `setting`: it goes as far as the recorder
+/// does when it opens the sources, up to the worker's handshake, then stops the worker.
+#[must_use]
+pub fn pawnio_doctor_state(setting: Result<PawnioSetting, String>) -> PawnioState {
+    match start_first_worker(setting) {
+        Ok(mut ready) => {
+            if let Err(error) = ready.worker.child.kill() {
+                tracing::debug!(%error, "the PawnIO worker had already ended");
+            }
+            PawnioState::Ready {
+                channels: ready.channels.len(),
+                detail: ready.detail,
+            }
+        }
+        Err(refusal) => refusal.doctor_state(),
+    }
+}
+
+/// A first worker that listed its channels, and what starting another needs.
+#[derive(Debug)]
+struct ReadyWorker {
+    exe: PathBuf,
+    job: Option<KillOnCloseJob>,
+    worker: Worker,
+    channels: Vec<PlannedChannel>,
+    detail: String,
+}
+
+/// Why `PawnIO` isn't used.
+#[derive(Debug)]
+enum Refusal {
+    TurnedOff,
+    BadSettings(String),
+    NotInstalled,
+    NeedsElevation,
+    NothingToRead(String),
+    Failed(String),
+}
+
+impl Refusal {
+    /// The report the recorder keeps in the ring.
+    fn source_state(self) -> SourceState {
+        match self {
+            Self::TurnedOff => SourceState::Absent {
+                reason: format!("turned off by `pawnio = off` in {SETTINGS_FILE}"),
+            },
+            Self::BadSettings(reason) => SourceState::Failed {
+                reason: format!("left off, since {reason}"),
+            },
+            Self::NotInstalled => SourceState::Absent {
+                reason: INSTALL_HINT.to_owned(),
+            },
+            Self::NeedsElevation => SourceState::Absent {
+                reason: "the PawnIO driver is installed, but only an elevated recorder, such as \
+                         the service, can use it"
+                    .to_owned(),
+            },
+            Self::NothingToRead(reason) => SourceState::Absent { reason },
+            Self::Failed(reason) => SourceState::Failed { reason },
+        }
+    }
+
+    /// What `blackbox doctor` says.
+    fn doctor_state(self) -> PawnioState {
+        match self {
+            Self::TurnedOff => PawnioState::TurnedOff,
+            Self::BadSettings(reason) => PawnioState::BadSettings { reason },
+            Self::NotInstalled => PawnioState::NotInstalled,
+            Self::NeedsElevation => PawnioState::NeedsElevation,
+            Self::NothingToRead(reason) => PawnioState::NothingToRead { reason },
+            Self::Failed(reason) => PawnioState::Failed { reason },
+        }
+    }
+}
+
+/// Checks `setting` and the device, then starts a worker and reads its handshake.
+fn start_first_worker(setting: Result<PawnioSetting, String>) -> Result<ReadyWorker, Refusal> {
+    match setting {
+        Ok(PawnioSetting::On) => {}
+        Ok(PawnioSetting::Off) => return Err(Refusal::TurnedOff),
+        Err(reason) => return Err(Refusal::BadSettings(reason)),
+    }
+    match PawnioModule::probe() {
+        DeviceState::Usable => {}
+        DeviceState::NotInstalled => return Err(Refusal::NotInstalled),
+        DeviceState::NeedsElevation => return Err(Refusal::NeedsElevation),
+        DeviceState::Unusable(error) => {
+            return Err(Refusal::Failed(format!(
+                "the PawnIO device didn't open: {error}"
+            )));
+        }
+    }
+    let exe = env::current_exe()
+        .map_err(|error| Refusal::Failed(format!("the program's own path is unknown: {error}")))?;
+    let job = match KillOnCloseJob::try_new() {
+        Ok(job) => Some(job),
+        Err(error) => {
+            tracing::warn!(%error, "the PawnIO worker will run without a job to end it with the recorder");
+            None
+        }
+    };
+    let Started { worker, handshake } =
+        Worker::start(&exe, job.as_ref()).map_err(|failure| Refusal::Failed(failure.reason))?;
+    match handshake {
+        Handshake::Ready { channels, detail } => Ok(ReadyWorker {
+            exe,
+            job,
+            worker,
+            channels,
+            detail,
+        }),
+        Handshake::Absent { reason } => Err(Refusal::NothingToRead(reason)),
+        Handshake::Failed { reason } => Err(Refusal::Failed(reason)),
+    }
 }
 
 impl Source for PawnioSource {

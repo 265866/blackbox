@@ -87,7 +87,7 @@ pub use nvml_source::{NvmlLane, NvmlSource};
 pub use opened_file::OpenedFile;
 pub use opened_source::OpenedSource;
 pub use opened_sources::OpenedSources;
-pub use pawnio_source::PawnioSource;
+pub use pawnio_source::{PawnioSource, pawnio_doctor_state};
 pub use pawnio_worker::run_pawnio_worker;
 pub use pdh_source::PdhSource;
 pub use ring_file::{RingFile, RingFileError};

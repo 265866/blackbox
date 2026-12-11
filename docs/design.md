@@ -476,6 +476,7 @@ values:
 | Page file | `ExistingPageFiles` and `PagingFiles` under `Session Manager\Memory Management`; each page file's size from its directory entry; installed memory from `GlobalMemoryStatusEx`; the kernel's pools from `GetPerformanceInfo` |
 | Crash key | `CrashOnCtrlScroll` under each of `kbdhid`, `i8042prt` and `hyperkbd`'s `Parameters`, and `Dump1Keys` and `Dump2Key` under their `crashdump` keys |
 | Service, recorder, debugger, free space | The service control manager, the ring's newest sample and its writer lock, the debugger search below, `GetDiskFreeSpaceExW` on the dump's volume |
+| PawnIO CPU sensors | `blackbox.conf`, then the same steps the recorder takes to open the PawnIO sources: opening the device and, when that works, starting a worker and reading its handshake, after which the worker is stopped. Without elevation the device refuses the open, which is expected, since the service runs as SYSTEM |
 
 A complete dump needs a page file of memory plus 257 MiB, as Microsoft's page file sizing guide
 says. A kernel or automatic dump needs room for the kernel's memory, which no API reports

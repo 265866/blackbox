@@ -23,6 +23,41 @@ pub struct MachineFacts {
     pub recorder: RecorderState,
     /// The debugger that analyzes dumps, when one is installed.
     pub debugger: Option<PathBuf>,
+    /// Whether the recorder can read CPU registers through the `PawnIO` driver.
+    pub pawnio: PawnioState,
+}
+
+/// What `doctor` found about the optional `PawnIO` driver.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PawnioState {
+    /// `pawnio = off` in `blackbox.conf`.
+    TurnedOff,
+    /// `blackbox.conf` couldn't be read or holds something else, which leaves `PawnIO` off.
+    BadSettings {
+        /// What is wrong with the file.
+        reason: String,
+    },
+    /// No `PawnIO` device: the driver isn't installed.
+    NotInstalled,
+    /// The driver is installed, but this process isn't elevated, so it couldn't open it.
+    NeedsElevation,
+    /// A worker started, loaded its module and listed its channels.
+    Ready {
+        /// How many channels it reads.
+        channels: usize,
+        /// What it found, such as the driver version and the processor.
+        detail: String,
+    },
+    /// The driver works, but blackbox reads nothing on this processor.
+    NothingToRead {
+        /// Why.
+        reason: String,
+    },
+    /// The device or the worker failed.
+    Failed {
+        /// What failed.
+        reason: String,
+    },
 }
 
 /// The blackbox service's state in the service control manager.

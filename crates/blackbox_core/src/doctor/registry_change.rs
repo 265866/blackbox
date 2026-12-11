@@ -85,7 +85,7 @@ mod tests {
     use crate::doctor::doctor_report::DoctorInputs;
     use crate::doctor::dump_settings::DumpSettings;
     use crate::doctor::keyboard_driver::KeyboardDriver;
-    use crate::doctor::machine_facts::{MachineFacts, RecorderState, ServiceState};
+    use crate::doctor::machine_facts::{MachineFacts, PawnioState, RecorderState, ServiceState};
 
     fn inputs(dump: DumpSettings, keyboards: Vec<KeyboardCrashSettings>) -> DoctorInputs {
         DoctorInputs {
@@ -100,6 +100,7 @@ mod tests {
                 service: ServiceState::NotInstalled,
                 recorder: RecorderState::NoRing(PathBuf::from("ring.bin")),
                 debugger: None,
+                pawnio: PawnioState::NotInstalled,
             },
         }
     }

@@ -51,6 +51,7 @@ fn inputs(data_dir: Option<PathBuf>) -> Result<DoctorInputs, Box<dyn Error>> {
         service: blackbox_win::service_state(),
         recorder: recorder_state(&location.ring()),
         debugger: Debugger::find().map(|debugger| debugger.path().to_owned()),
+        pawnio: blackbox_win::pawnio_doctor_state(location.pawnio_setting()),
     };
     Ok(DoctorInputs {
         dump,
