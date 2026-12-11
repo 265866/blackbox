@@ -986,6 +986,191 @@ fn boots_minutes_apart_keep_their_own_snapshots() {
     fs::remove_dir_all(&dir).expect("the test directory should be removable");
 }
 
+/// Stores a snapshot taken at `taken` that read its boot as `boot`, with `microcode`.
+fn store_snapshot(store: &mut Store, taken: UtcMicros, boot: UtcMicros, microcode: &str) {
+    let mut snapshot = SystemSnapshot::new(taken, Some(boot));
+    snapshot.set("cpu.signature", "906ED");
+    snapshot.set("cpu.microcode", microcode);
+    store.insert_snapshot(&snapshot).expect("stores");
+}
+
+/// The microcode each incident's grouping key took, oldest incident first.
+fn microcodes(store: &Store) -> Vec<String> {
+    store
+        .incidents(None)
+        .expect("lists")
+        .iter()
+        .map(|incident| {
+            let key = &incident.fingerprint.grouping_key;
+            key.rsplit_once("|microcode=")
+                .map_or_else(|| key.clone(), |(_, microcode)| microcode.to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn a_snapshot_whose_boot_time_drifted_still_belongs_to_its_boot() {
+    for drift in [Duration::from_secs(30), Duration::from_mins(2)] {
+        let dir = scratch(&format!("drift-{}", drift.as_secs()));
+        let mut store = open(&dir);
+        Timeline {
+            before: &[],
+            after: &[],
+        }
+        .store(&mut store);
+        store_snapshot(
+            &mut store,
+            at(PREVIOUS_BOOT).plus(Duration::from_mins(1)),
+            at(PREVIOUS_BOOT).minus(drift),
+            "0x1",
+        );
+        store_snapshot(
+            &mut store,
+            at(BOOT).plus(Duration::from_mins(30)),
+            at(BOOT).minus(drift),
+            "0x2",
+        );
+        store_events(
+            &mut store,
+            "System",
+            &[
+                whea("2026-12-01T09:00:00.0000000Z", 20),
+                whea("2026-12-01T12:45:00.0000000Z", 21),
+            ],
+        );
+        assert_eq!(
+            microcodes(&store),
+            ["0x1", "0x2"],
+            "a recorder started weeks into a boot reads its boot {drift:?} early, and its \
+             snapshot is still that boot's"
+        );
+        drop(store);
+        fs::remove_dir_all(&dir).expect("the test directory should be removable");
+    }
+}
+
+#[test]
+fn boots_a_minute_apart_keep_their_own_snapshots() {
+    let dir = scratch("minute-boots");
+    let mut store = open(&dir);
+    Timeline {
+        before: &[],
+        after: &[],
+    }
+    .store(&mut store);
+    let reboot_start = kernel_started("2026-12-01T12:00:56.0000000Z");
+    store_events(
+        &mut store,
+        "System",
+        &[Fixture {
+            provider: "Microsoft-Windows-Kernel-General",
+            id: 12,
+            level: 4,
+            time: "2026-12-01T12:01:05.0000000Z",
+            record: 102,
+            data: &reboot_start,
+        }],
+    );
+    let boot = at(BOOT);
+    let reboot = boot.plus(Duration::from_secs(56));
+    store_snapshot(&mut store, boot.plus(Duration::from_secs(30)), boot, "0x1");
+    store_snapshot(
+        &mut store,
+        reboot.plus(Duration::from_secs(44)),
+        reboot,
+        "0x2",
+    );
+    store_events(
+        &mut store,
+        "System",
+        &[
+            whea("2026-12-01T12:00:45.0000000Z", 20),
+            whea("2026-12-01T12:01:00.0000000Z", 21),
+        ],
+    );
+    assert_eq!(
+        microcodes(&store),
+        ["0x1", "0x2"],
+        "56 s apart, each boot keeps its own snapshot, the second from its kernel's start, \
+         before its Kernel-General 12 was logged"
+    );
+    drop(store);
+    fs::remove_dir_all(&dir).expect("the test directory should be removable");
+}
+
+#[test]
+fn an_event_a_minute_before_a_boot_never_takes_the_next_sessions_snapshot() {
+    let dir = scratch("before-boot");
+    let mut store = open(&dir);
+    Timeline {
+        before: &[],
+        after: &[],
+    }
+    .store(&mut store);
+    store_snapshot(
+        &mut store,
+        at(PREVIOUS_BOOT).plus(Duration::from_mins(1)),
+        at(PREVIOUS_BOOT),
+        "0x1",
+    );
+    store_snapshot(
+        &mut store,
+        at(BOOT).plus(Duration::from_mins(30)),
+        at(BOOT).minus(Duration::from_secs(90)),
+        "0x2",
+    );
+    store_events(
+        &mut store,
+        "System",
+        &[whea("2026-12-01T11:59:00.0000000Z", 20)],
+    );
+    assert_eq!(
+        microcodes(&store),
+        ["0x1"],
+        "the next boot's snapshot read its boot 90 s early, before the event, and is still not \
+         the event's"
+    );
+    drop(store);
+    fs::remove_dir_all(&dir).expect("the test directory should be removable");
+}
+
+#[test]
+fn without_kernel_started_events_snapshots_match_by_their_boot_time() {
+    let dir = scratch("no-boot-events");
+    let mut store = open(&dir);
+    let boot = at(BOOT);
+    store_snapshot(
+        &mut store,
+        at(PREVIOUS_BOOT).plus(Duration::from_mins(1)),
+        at(PREVIOUS_BOOT),
+        "0x1",
+    );
+    store_snapshot(&mut store, boot.plus(Duration::from_mins(1)), boot, "0x2");
+    store_snapshot(
+        &mut store,
+        boot.plus(Duration::from_mins(30)),
+        boot.plus(Duration::from_millis(2)),
+        "0x3",
+    );
+    store_events(
+        &mut store,
+        "System",
+        &[
+            whea("2026-12-01T07:59:00.0000000Z", 20),
+            whea("2026-12-01T11:59:00.0000000Z", 21),
+            whea("2026-12-01T12:10:00.0000000Z", 22),
+            whea("2026-12-01T12:45:00.0000000Z", 23),
+        ],
+    );
+    assert_eq!(
+        microcodes(&store),
+        ["unknown", "0x1", "0x2", "0x3"],
+        "with the event log's boots missing, the snapshots' own boot times bound the sessions"
+    );
+    drop(store);
+    fs::remove_dir_all(&dir).expect("the test directory should be removable");
+}
+
 #[test]
 fn a_reader_meeting_an_unfinished_write_is_told_to_start_the_recorder() {
     let error = StoreError::sqlite("listing incidents")(rusqlite::Error::SqliteFailure(

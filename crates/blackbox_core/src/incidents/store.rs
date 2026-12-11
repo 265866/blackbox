@@ -41,9 +41,10 @@ pub const RING_REACH: Duration = Duration::from_mins(30);
 /// How many of an incident's events `detail` reads; a storm's others are counted.
 const DETAIL_EVENTS: i64 = 50;
 
-/// How far apart two readings of one boot's time may be: the snapshots of each recorder start
-/// (milliseconds apart) and the boot's Kernel-General 12 event (about a second). Boots are
-/// further apart than this, so it never joins two.
+/// How much later than the logged boot before it a snapshot's boot time must be to mark a boot
+/// the store has no Kernel-General 12 event for. Readings of one boot's time differ by
+/// milliseconds between recorder starts and by the clock corrections since the boot; boots are
+/// about a minute apart at the least.
 const BOOT_MATCH: Duration = Duration::from_secs(10);
 
 /// Version 1: the captured events and their bookmarks, the system snapshots, the incidents
@@ -697,47 +698,122 @@ struct EarlierSnapshot {
     snapshot: i64,
 }
 
-/// The snapshot taken in the Windows session that `at` falls in, unless a later boot came
-/// between. Each recorder start in that session took one, and their boot times differ by a few
-/// milliseconds, so the recorder session's own is the newest taken at or before `at`, or the
-/// earliest when `at` came before them all.
-fn session_snapshot(connection: &Connection, at: UtcMicros) -> rusqlite::Result<Option<i64>> {
+/// The boots the store holds a Kernel-General 12 event for on either side of a time.
+#[derive(Debug, Clone, Copy)]
+struct LoggedSession {
+    /// The start of the newest boot at or before the time.
+    start: Option<UtcMicros>,
+    /// The start of the next boot.
+    end: Option<UtcMicros>,
+}
+
+/// The logged boots on either side of `at`, by their starts as [`boot_starts`] reads them.
+/// Kernel-General 12 is logged seconds after its `StartTime`, so an event logged after `at` can
+/// still be of a boot that started at or before it.
+fn logged_session(connection: &Connection, at: UtcMicros) -> rusqlite::Result<LoggedSession> {
     use rusqlite::OptionalExtension as _;
 
-    let slack = i64::try_from(BOOT_MATCH.as_micros()).unwrap_or(i64::MAX);
-    let Some(boot): Option<i64> = connection
+    let mut start = connection
         .query_row(
-            "SELECT boot_us FROM snapshots WHERE boot_us IS NOT NULL AND boot_us <= ?1 \
-             ORDER BY boot_us DESC LIMIT 1",
-            params![at.micros().saturating_add(slack)],
-            |row| row.get(0),
+            "SELECT time_us, xml FROM events WHERE kind = 'kernel_started' AND time_us <= ?1 \
+             ORDER BY time_us DESC LIMIT 1",
+            params![at.micros()],
+            boot_start,
         )
-        .optional()?
+        .optional()?;
+    let mut statement = connection.prepare(
+        "SELECT time_us, xml FROM events WHERE kind = 'kernel_started' AND time_us > ?1 \
+         ORDER BY time_us",
+    )?;
+    let mut rows = statement.query(params![at.micros()])?;
+    while let Some(row) = rows.next()? {
+        let boot = boot_start(row)?;
+        if boot > at {
+            return Ok(LoggedSession {
+                start,
+                end: Some(boot),
+            });
+        }
+        start = start.max(Some(boot));
+    }
+    Ok(LoggedSession { start, end: None })
+}
+
+/// When a snapshot was taken, and the boot time it read.
+#[derive(Debug, Clone, Copy)]
+struct SnapshotTimes {
+    id: i64,
+    taken: UtcMicros,
+    boot: Option<UtcMicros>,
+}
+
+impl SnapshotTimes {
+    fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
+        let boot: Option<i64> = row.get(2)?;
+        Ok(Self {
+            id: row.get(0)?,
+            taken: UtcMicros::from_micros(row.get(1)?),
+            boot: boot.map(UtcMicros::from_micros),
+        })
+    }
+}
+
+/// The snapshot taken in the Windows session that `at` falls in: the newest taken at or before
+/// `at`, which is the recorder session's own, or the earliest when `at` came before them all.
+///
+/// A session runs from one boot to the next, by the boots the store holds a Kernel-General 12
+/// event for, and a snapshot is in the session its time taken falls in: both times are read
+/// from the wall clock, seconds apart. A snapshot's own boot time, its time taken less the tick
+/// count, moves with every clock correction since the boot, ten seconds and more over weeks, so it
+/// only marks a boot the store has no event for: one more than [`BOOT_MATCH`] after the logged
+/// boot before the snapshot, or any when there is none, such as when the event log rolled over
+/// before the recorder read it.
+fn session_snapshot(connection: &Connection, at: UtcMicros) -> rusqlite::Result<Option<i64>> {
+    let logged = logged_session(connection, at)?;
+    let mut statement = connection.prepare(
+        "SELECT id, taken_us, boot_us FROM snapshots WHERE taken_us >= ?1 AND taken_us < ?2 \
+         ORDER BY taken_us, id",
+    )?;
+    let snapshots: Result<Vec<SnapshotTimes>, rusqlite::Error> = statement
+        .query_map(
+            params![
+                logged.start.map_or(i64::MIN, UtcMicros::micros),
+                logged.end.map_or(i64::MAX, UtcMicros::micros)
+            ],
+            SnapshotTimes::read,
+        )
+        .and_then(Iterator::collect);
+    let snapshots = snapshots?;
+    let unlogged_after = logged.start.map(|start| start.plus(BOOT_MATCH));
+    let unlogged: Vec<UtcMicros> = snapshots
+        .iter()
+        .filter_map(|snapshot| snapshot.boot)
+        .filter(|&boot| unlogged_after.is_none_or(|after| boot > after))
+        .collect();
+    let Some(start) = unlogged
+        .iter()
+        .copied()
+        .filter(|&boot| boot <= at)
+        .chain(logged.start)
+        .max()
     else {
         return Ok(None);
     };
-    let later_boot: bool = connection.query_row(
-        "SELECT EXISTS (SELECT 1 FROM events WHERE kind = 'kernel_started' \
-         AND time_us > ?1 AND time_us <= ?2)",
-        params![boot.saturating_add(slack), at.micros()],
-        |row| row.get(0),
-    )?;
-    if later_boot {
-        return Ok(None);
-    }
-    connection
-        .query_row(
-            "SELECT id FROM snapshots WHERE boot_us BETWEEN ?1 AND ?2 \
-             ORDER BY taken_us <= ?3 DESC, \
-             CASE WHEN taken_us <= ?3 THEN -taken_us ELSE taken_us END, id LIMIT 1",
-            params![
-                boot.saturating_sub(slack),
-                boot.saturating_add(slack),
-                at.micros()
-            ],
-            |row| row.get(0),
-        )
-        .optional()
+    let end = unlogged
+        .iter()
+        .copied()
+        .filter(|&boot| boot > at)
+        .chain(logged.end)
+        .min();
+    let session: Vec<&SnapshotTimes> = snapshots
+        .iter()
+        .filter(|snapshot| snapshot.taken >= start && end.is_none_or(|end| snapshot.taken < end))
+        .collect();
+    Ok(session
+        .iter()
+        .rfind(|snapshot| snapshot.taken <= at)
+        .or(session.first())
+        .map(|snapshot| snapshot.id))
 }
 
 fn session_processor(connection: &Connection, at: UtcMicros) -> rusqlite::Result<Processor> {
