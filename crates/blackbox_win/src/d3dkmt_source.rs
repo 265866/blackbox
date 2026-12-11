@@ -10,6 +10,7 @@ use windows_sys::Wdk::Graphics::Direct3D::{
     D3DKMTQueryAdapterInfo, KMTQAITYPE_ADAPTERPERFDATA, KMTQAITYPE_DRIVER_DESCRIPTION,
     KMTQUERYADAPTERINFOTYPE,
 };
+use windows_sys::Win32::Foundation::STATUS_BUFFER_TOO_SMALL;
 
 use crate::opened_source::OpenedSource;
 use crate::wide;
@@ -152,9 +153,18 @@ fn megahertz(hertz: u64) -> f64 {
     hertz as f64 / 1_000_000.0
 }
 
-/// Every adapter, each opened by the call.
-#[expect(unsafe_code, reason = "D3DKMTEnumAdapters2 is a kernel-thunk call")]
+/// Every adapter, each opened by the call, asking again once when an adapter appeared between
+/// counting them and listing them.
 fn enumerate() -> Result<Vec<D3DKMT_ADAPTERINFO>, WinError> {
+    match enumerate_once() {
+        Err(error) if error.code() == STATUS_BUFFER_TOO_SMALL.cast_unsigned() => enumerate_once(),
+        result => result,
+    }
+}
+
+/// Every adapter, each opened by the call: the count, then the list.
+#[expect(unsafe_code, reason = "D3DKMTEnumAdapters2 is a kernel-thunk call")]
+fn enumerate_once() -> Result<Vec<D3DKMT_ADAPTERINFO>, WinError> {
     let mut request = D3DKMT_ENUMADAPTERS2 {
         NumAdapters: 0,
         pAdapters: ptr::null_mut(),

@@ -7,7 +7,6 @@
 mod board;
 mod channel;
 mod clock;
-mod latency_histogram;
 mod mono_nanos;
 mod nvme_health;
 mod recorder;
@@ -16,21 +15,19 @@ mod sample;
 mod schedule;
 mod source;
 mod status_report;
-mod storage_query;
 mod tail_table;
 mod ticker;
+mod time_zone;
 mod unit;
 mod utc_micros;
 mod version_line;
 
 pub use channel::{Channel, ChannelId, Prominence};
 pub use clock::{Clock, SystemClock};
-pub use latency_histogram::LatencyHistogram;
 pub use mono_nanos::MonoNanos;
 pub use nvme_health::{NVME_HEALTH_LOG_LEN, NvmeHealth, NvmeHealthValue, ShortNvmeLog};
 pub use recorder::{
-    COMMIT_PERIOD, FAST_PERIOD, RecordSummary, Recorder, RecorderError, RecorderTickers,
-    SLOW_PERIOD,
+    COMMIT_PERIOD, FAST_PERIOD, RecordSummary, Recorder, RecorderError, STOP_DEADLINE,
 };
 pub use ring::{
     BLOCK_SIZE, Block, BlockDevice, Catalog, CommitReport, DEFAULT_RING_BLOCKS, PreviousSession,
@@ -39,9 +36,9 @@ pub use ring::{
 pub use sample::{Sample, SampleFrame, SampleReading};
 pub use source::{Source, SourceCadence, SourceError, SourceReport, SourceState};
 pub use status_report::{StatusReport, WriterPresence};
-pub use storage_query::StorageQuery;
-pub use tail_table::{AgeDisplay, TailColumns, TailOptions, TailTable, UtcOffsetChoice};
-pub use ticker::{Tick, Ticker};
+pub use tail_table::{AgeDisplay, TailColumns, TailOptions, TailTable};
+pub use ticker::{Tick, Ticker, TickerFor};
+pub use time_zone::TimeZone;
 pub use unit::Unit;
 pub use utc_micros::{LocalTime, UtcMicros, UtcOffset};
 pub use version_line::version_line;

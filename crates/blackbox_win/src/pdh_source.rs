@@ -1,21 +1,21 @@
-use std::num::NonZeroU32;
-use std::{mem, ptr, slice};
+use std::{ptr, slice};
 
 use blackbox_core::{
     Channel, Prominence, Source, SourceCadence, SourceError, SourceReport, SourceState, Unit,
 };
 use windows_sys::Win32::System::Performance::{
-    PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT, PDH_FMT_COUNTERVALUE,
-    PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
-    PDH_RAW_COUNTER_ITEM_W, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
-    PdhGetFormattedCounterArrayW, PdhGetFormattedCounterValue, PdhGetRawCounterArrayW,
-    PdhOpenQueryW,
+    PDH_COUNTER_INFO_W, PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT,
+    PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA, PdhAddCounterW,
+    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhExpandWildCardPathW,
+    PdhGetCounterInfoW, PdhGetFormattedCounterValue, PdhOpenQueryW, PdhRemoveCounter,
 };
 
 use crate::opaque_handle::OpaqueHandle;
 use crate::opened_source::OpenedSource;
 use crate::wide;
 use crate::win_error::WinError;
+
+const SOURCE: &str = "pdh";
 
 /// `PDH_FMT_NOCAP100` from `pdh.h`: don't cap percentages at 100, since processor performance
 /// passes 100 while the CPU boosts.
@@ -25,40 +25,23 @@ const FORMAT: PDH_FMT = PDH_FMT_DOUBLE | PDH_FMT_NOCAP100;
 
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
-/// The Windows performance counters: CPU power from the Energy Meter (RAPL), CPU frequency,
-/// utility and limit flags from Processor Information, and disk latency and queue depth every
-/// 100 ms, and memory commit every second. They need neither a driver nor elevation, and use
-/// English counter names, so they work on every display language.
+/// The Windows performance counters, every 100 ms: CPU power from the Energy Meter (RAPL), CPU
+/// frequency, utility and limit flags from Processor Information, disk latency and queue depth,
+/// and memory commit. They need neither a driver nor elevation, and are named in English, so
+/// they work on every display language.
 #[derive(Debug)]
 pub struct PdhSource {
-    lane: PdhLane,
     query: OpaqueHandle,
     counters: Vec<Counter>,
     channels: Vec<Channel>,
-    buffer: Vec<u64>,
     missing: Vec<&'static str>,
 }
 
-/// One counter path added to the query.
+/// One counter in the query and the channel its value goes to.
 #[derive(Debug)]
 struct Counter {
     handle: OpaqueHandle,
     scale: f64,
-    target: Target,
-}
-
-/// Where a counter's values go.
-#[derive(Debug)]
-enum Target {
-    /// A single instance, into this channel.
-    One(usize),
-    /// Each instance, by its name in UTF-16, into its channel.
-    Instances(Vec<InstanceChannel>),
-}
-
-#[derive(Debug)]
-struct InstanceChannel {
-    name: Vec<u16>,
     channel: usize,
 }
 
@@ -87,35 +70,16 @@ struct InstanceKey {
     prominence: Prominence,
 }
 
-/// Which counters a [`PdhSource`] reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PdhLane {
-    /// CPU power, frequency, utility and limits, and disk latency and queue, every 100 ms.
-    Fast,
-    /// Memory commit, every second.
-    Slow,
+/// An instance of a wildcard counter: its channel's key and its full, localized path.
+struct NamedInstance {
+    key: InstanceKey,
+    path: String,
 }
 
-impl PdhLane {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Fast => "pdh",
-            Self::Slow => "pdh-slow",
-        }
-    }
-
-    fn specs(self) -> &'static [Spec] {
-        match self {
-            Self::Fast => FAST_SPECS,
-            Self::Slow => SLOW_SPECS,
-        }
-    }
-}
-
-/// The counters the fast lane reads. Processor Information's `% Processor Performance` is left
-/// out: `Actual Frequency` carries the same ratio, and each of them adds about 80 µs to every
+/// The counters read. Processor Information's `% Processor Performance` is left out:
+/// `Actual Frequency` carries the same ratio, and each of them adds about 80 µs to every
 /// collection.
-const FAST_SPECS: &[Spec] = &[
+const SPECS: &[Spec] = &[
     Spec {
         path: r"\Energy Meter(*)\Power",
         unit: Unit::Watts,
@@ -194,10 +158,6 @@ const FAST_SPECS: &[Spec] = &[
         scale: 1.0,
         naming: Naming::PerInstance(disk_queue_key),
     },
-];
-
-/// The counters the slow lane reads.
-const SLOW_SPECS: &[Spec] = &[
     Spec {
         path: r"\Memory\Committed Bytes",
         unit: Unit::Gibibytes,
@@ -230,49 +190,53 @@ const SLOW_SPECS: &[Spec] = &[
 impl PdhSource {
     /// Opens a query of every counter this machine has, and a report of what it found.
     #[must_use]
-    pub fn open(lane: PdhLane) -> OpenedSource<Self> {
-        match Self::try_open(lane) {
+    pub fn open() -> OpenedSource<Self> {
+        let report = |state, detail| SourceReport {
+            name: SOURCE.to_owned(),
+            state,
+            detail,
+        };
+        match Self::try_open() {
             Ok(source) if !source.channels.is_empty() => {
                 let detail = if source.missing.is_empty() {
                     String::new()
                 } else {
                     format!("missing {}", source.missing.join(", "))
                 };
-                let report = SourceReport {
-                    name: lane.name().to_owned(),
-                    state: SourceState::Available {
-                        channels: u16::try_from(source.channels.len()).unwrap_or(u16::MAX),
-                    },
-                    detail,
+                let state = SourceState::Available {
+                    channels: u16::try_from(source.channels.len()).unwrap_or(u16::MAX),
                 };
                 OpenedSource {
                     source: Some(source),
-                    report,
+                    report: report(state, detail),
                 }
             }
             Ok(_) => OpenedSource {
                 source: None,
                 report: report(
-                    lane,
                     SourceState::Absent {
                         reason: "no performance counter this source reads exists here".to_owned(),
                     },
+                    String::new(),
                 ),
             },
             Err(error) => OpenedSource {
                 source: None,
                 report: report(
-                    lane,
                     SourceState::Failed {
                         reason: error.to_string(),
                     },
+                    String::new(),
                 ),
             },
         }
     }
 
-    #[expect(unsafe_code, reason = "the PDH query is built by Win32 calls")]
-    fn try_open(lane: PdhLane) -> Result<Self, WinError> {
+    #[expect(
+        unsafe_code,
+        reason = "the PDH query is opened and first collected by Win32 calls"
+    )]
+    fn try_open() -> Result<Self, WinError> {
         let mut query: PDH_HQUERY = ptr::null_mut();
         // SAFETY: A null data source means live data; `query` receives the new query.
         let status = unsafe { PdhOpenQueryW(ptr::null(), 0, &raw mut query) };
@@ -280,217 +244,229 @@ impl PdhSource {
             return Err(WinError::from_code("PdhOpenQueryW", status));
         }
         let mut source = Self {
-            lane,
             query: OpaqueHandle::new(query),
             counters: Vec::new(),
             channels: Vec::new(),
-            buffer: Vec::new(),
             missing: Vec::new(),
         };
-        let mut added = Vec::new();
-        for spec in lane.specs() {
-            let path = wide::wide(spec.path.as_ref());
-            let mut counter: PDH_HCOUNTER = ptr::null_mut();
-            let query = source.query.get();
-            let status =
-                // SAFETY: The query is open, the path is NUL-terminated, and `counter` receives
-                // the new counter, which the query owns.
-                unsafe { PdhAddEnglishCounterW(query, path.as_ptr(), 0, &raw mut counter) };
-            if status == 0 {
-                added.push(AddedCounter { spec, counter });
-            } else {
-                source.missing.push(spec.path);
-            }
-        }
-        // SAFETY: The query is open. The first collection lists the instances, and rate
-        // counters need it before their first value.
-        let status = unsafe { PdhCollectQueryData(source.query.get()) };
-        if status != 0 {
-            return Err(WinError::from_code("PdhCollectQueryData", status));
-        }
-        for AddedCounter { spec, counter } in added {
-            let target = match spec.naming {
+        for spec in SPECS {
+            match spec.naming {
                 Naming::Fixed { key, prominence } => {
-                    source
-                        .channels
-                        .push(Channel::new(key, spec.unit, lane.name(), prominence));
-                    Target::One(source.channels.len() - 1)
+                    let Ok(counter) = add_english(query, spec.path) else {
+                        source.missing.push(spec.path);
+                        continue;
+                    };
+                    source.push(
+                        counter,
+                        spec,
+                        Channel::new(key, spec.unit, SOURCE, prominence),
+                    );
                 }
                 Naming::PerInstance(name) => {
-                    let mut instances = Vec::new();
-                    let mut keys = Vec::new();
-                    for instance in source.instance_names(counter)? {
-                        let text = String::from_utf16_lossy(&instance);
-                        if let Some(key) = name(&text) {
-                            keys.push(NamedInstance {
-                                name: instance,
-                                key,
-                            });
-                        }
-                    }
-                    keys.sort_by(|left, right| {
+                    let Ok(mut instances) = expand_english(query, spec.path, name) else {
+                        source.missing.push(spec.path);
+                        continue;
+                    };
+                    instances.sort_by(|left, right| {
                         (left.key.key.len(), &left.key.key)
                             .cmp(&(right.key.key.len(), &right.key.key))
                     });
-                    for NamedInstance { name, key } in keys {
-                        source.channels.push(Channel::new(
-                            &key.key,
+                    for instance in instances {
+                        let Ok(counter) = add_localized(query, &instance.path) else {
+                            continue;
+                        };
+                        let channel = Channel::new(
+                            &instance.key.key,
                             spec.unit,
-                            lane.name(),
-                            key.prominence,
-                        ));
-                        instances.push(InstanceChannel {
-                            name,
-                            channel: source.channels.len() - 1,
-                        });
+                            SOURCE,
+                            instance.key.prominence,
+                        );
+                        source.push(counter, spec, channel);
                     }
-                    Target::Instances(instances)
                 }
-            };
-            source.counters.push(Counter {
-                handle: OpaqueHandle::new(counter),
-                scale: spec.scale,
-                target,
-            });
+            }
+        }
+        // SAFETY: The query is open. Rate counters need a first collection before their first
+        // value.
+        let status = unsafe { PdhCollectQueryData(query) };
+        if status != 0 {
+            return Err(WinError::from_code("PdhCollectQueryData", status));
         }
         Ok(source)
     }
 
-    /// The instance names of `counter`'s last collection. They come from the raw values, which
-    /// a rate counter has after one collection, while its formatted values need two.
-    #[expect(unsafe_code, reason = "PDH fills a buffer of items that point into it")]
-    fn instance_names(&mut self, counter: PDH_HCOUNTER) -> Result<Vec<Vec<u16>>, WinError> {
-        let mut size = 0;
-        let mut count = 0;
-        // SAFETY: A null buffer of size 0 asks for the size needed.
-        let status = unsafe {
-            PdhGetRawCounterArrayW(counter, &raw mut size, &raw mut count, ptr::null_mut())
-        };
-        if status != PDH_MORE_DATA {
-            return if status == 0 {
-                Ok(Vec::new())
-            } else {
-                Err(WinError::from_code("PdhGetRawCounterArrayW", status))
-            };
-        }
-        let words = usize::try_from(size).unwrap_or(usize::MAX).div_ceil(8);
-        self.buffer.clear();
-        self.buffer.resize(words, 0);
-        // SAFETY: The buffer holds at least `size` bytes, aligned to 8 as the items need.
-        let status = unsafe {
-            PdhGetRawCounterArrayW(
-                counter,
-                &raw mut size,
-                &raw mut count,
-                self.buffer.as_mut_ptr().cast::<PDH_RAW_COUNTER_ITEM_W>(),
-            )
-        };
-        if status != 0 {
-            return Err(WinError::from_code("PdhGetRawCounterArrayW", status));
-        }
-        let count = usize::try_from(count).unwrap_or(0);
-        if count.saturating_mul(size_of::<PDH_RAW_COUNTER_ITEM_W>()) > self.buffer.len() * 8 {
-            return Ok(Vec::new());
-        }
-        // SAFETY: PDH wrote `count` items at the start of the buffer, which is long and
-        // aligned enough for them, and they live as long as the borrow of the buffer.
-        let items = unsafe {
-            slice::from_raw_parts(self.buffer.as_ptr().cast::<PDH_RAW_COUNTER_ITEM_W>(), count)
-        };
-        let units = buffer_units(&self.buffer);
-        let base = self.buffer.as_ptr().addr();
-        Ok(items
-            .iter()
-            .filter_map(|item| name_at(units, base, item.szName).map(<[u16]>::to_vec))
-            .collect())
-    }
-
-    /// Calls `each` with the name and value of every instance of `counter`'s last collection.
-    #[expect(unsafe_code, reason = "PDH fills a buffer of items that point into it")]
-    fn for_each_instance(
-        &mut self,
-        counter: PDH_HCOUNTER,
-        mut each: impl FnMut(&[u16], Option<f64>),
-    ) -> Result<(), WinError> {
-        let mut count = 0;
-        let mut status = PDH_MORE_DATA;
-        for _ in 0..3 {
-            let mut size = u32::try_from(self.buffer.len() * 8).unwrap_or(u32::MAX);
-            let items = if self.buffer.is_empty() {
-                ptr::null_mut()
-            } else {
-                self.buffer
-                    .as_mut_ptr()
-                    .cast::<PDH_FMT_COUNTERVALUE_ITEM_W>()
-            };
-            // SAFETY: `size` is the buffer's length in bytes, or 0 with a null buffer, which
-            // asks for the size needed; the buffer is aligned to 8 as the items need.
-            status = unsafe {
-                PdhGetFormattedCounterArrayW(counter, FORMAT, &raw mut size, &raw mut count, items)
-            };
-            if status != PDH_MORE_DATA {
-                break;
-            }
-            let words = usize::try_from(size).unwrap_or(usize::MAX).div_ceil(8);
-            self.buffer.resize(words.max(self.buffer.len() + 1), 0);
-        }
-        if status != 0 {
-            return Err(WinError::from_code("PdhGetFormattedCounterArrayW", status));
-        }
-        let count = usize::try_from(count).unwrap_or(0);
-        let item_bytes = count.saturating_mul(size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>());
-        if item_bytes > self.buffer.len() * 8 {
-            return Ok(());
-        }
-        // SAFETY: PDH wrote `count` items at the start of the buffer, which is long and
-        // aligned enough for them, and they live as long as the borrow of the buffer.
-        let items = unsafe {
-            slice::from_raw_parts(
-                self.buffer.as_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>(),
-                count,
-            )
-        };
-        let units = buffer_units(&self.buffer);
-        let base = self.buffer.as_ptr().addr();
-        for item in items {
-            if let Some(name) = name_at(units, base, item.szName) {
-                each(name, value_of(&item.FmtValue));
-            }
-        }
-        Ok(())
+    /// Adds `counter`, read by `spec`, as `channel`.
+    fn push(&mut self, counter: PDH_HCOUNTER, spec: &Spec, channel: Channel) {
+        self.counters.push(Counter {
+            handle: OpaqueHandle::new(counter),
+            scale: spec.scale,
+            channel: self.channels.len(),
+        });
+        self.channels.push(channel);
     }
 }
 
-/// The item buffer as UTF-16 units, where the instance names sit after the items.
+/// Adds the counter at the English `path` to `query`.
+#[expect(unsafe_code, reason = "PdhAddEnglishCounterW is a Win32 call")]
+fn add_english(query: PDH_HQUERY, path: &str) -> Result<PDH_HCOUNTER, WinError> {
+    let path = wide::wide(path.as_ref());
+    let mut counter: PDH_HCOUNTER = ptr::null_mut();
+    // SAFETY: The query is open, the path is NUL-terminated, and `counter` receives the new
+    // counter, which the query owns.
+    let status = unsafe { PdhAddEnglishCounterW(query, path.as_ptr(), 0, &raw mut counter) };
+    if status != 0 {
+        return Err(WinError::from_code("PdhAddEnglishCounterW", status));
+    }
+    Ok(counter)
+}
+
+/// Adds the counter at the localized `path` to `query`.
+#[expect(unsafe_code, reason = "PdhAddCounterW is a Win32 call")]
+fn add_localized(query: PDH_HQUERY, path: &str) -> Result<PDH_HCOUNTER, WinError> {
+    let path = wide::wide(path.as_ref());
+    let mut counter: PDH_HCOUNTER = ptr::null_mut();
+    // SAFETY: As in `add_english`.
+    let status = unsafe { PdhAddCounterW(query, path.as_ptr(), 0, &raw mut counter) };
+    if status != 0 {
+        return Err(WinError::from_code("PdhAddCounterW", status));
+    }
+    Ok(counter)
+}
+
+/// The instances of the English wildcard `path` that `name` gives a channel, each with its
+/// localized path, found the way `PdhAddEnglishCounterW`'s documentation describes: the
+/// counter is added in English to learn its localized path, which is then expanded.
+#[expect(unsafe_code, reason = "PdhRemoveCounter is a Win32 call")]
+fn expand_english(
+    query: PDH_HQUERY,
+    path: &str,
+    name: fn(&str) -> Option<InstanceKey>,
+) -> Result<Vec<NamedInstance>, WinError> {
+    let counter = add_english(query, path)?;
+    let pattern = full_path(counter);
+    // SAFETY: The counter belongs to the open query and isn't used after this.
+    unsafe { PdhRemoveCounter(counter) };
+    let pattern = pattern?;
+    Ok(expand(&pattern)?
+        .into_iter()
+        .filter_map(|path| {
+            let key = name(instance_of(&pattern, &path)?)?;
+            Some(NamedInstance { key, path })
+        })
+        .collect())
+}
+
+/// The localized full path of `counter`, wildcards kept.
 #[expect(
     unsafe_code,
-    reason = "PDH's item buffer holds both structures and strings"
+    reason = "PDH fills a buffer of a structure that points into it"
 )]
-fn buffer_units(buffer: &[u64]) -> &[u16] {
-    // SAFETY: The buffer is `len * 8` initialized bytes, which are `len * 4` valid `u16`s at
-    // a stricter alignment than `u16` needs, borrowed as long as `buffer`.
-    unsafe { slice::from_raw_parts(buffer.as_ptr().cast::<u16>(), buffer.len() * 4) }
+fn full_path(counter: PDH_HCOUNTER) -> Result<String, WinError> {
+    let mut size = 0;
+    // SAFETY: A null buffer of size 0 asks for the size needed.
+    let status = unsafe { PdhGetCounterInfoW(counter, false, &raw mut size, ptr::null_mut()) };
+    if status != PDH_MORE_DATA {
+        return Err(WinError::from_code("PdhGetCounterInfoW", status));
+    }
+    let words = usize::try_from(size)
+        .unwrap_or(usize::MAX)
+        .div_ceil(8)
+        .max(size_of::<PDH_COUNTER_INFO_W>().div_ceil(8));
+    let mut buffer = vec![0_u64; words];
+    let mut size = u32::try_from(words * 8).unwrap_or(u32::MAX);
+    // SAFETY: The buffer holds `size` bytes, aligned to 8 as the structure needs.
+    let status = unsafe {
+        PdhGetCounterInfoW(
+            counter,
+            false,
+            &raw mut size,
+            buffer.as_mut_ptr().cast::<PDH_COUNTER_INFO_W>(),
+        )
+    };
+    if status != 0 {
+        return Err(WinError::from_code("PdhGetCounterInfoW", status));
+    }
+    // SAFETY: PDH wrote the structure at the start of the buffer, which is long and aligned
+    // enough for it.
+    let info = unsafe { &*buffer.as_ptr().cast::<PDH_COUNTER_INFO_W>() };
+    // SAFETY: The buffer is `len * 8` initialized bytes, which are `len * 4` valid `u16`s at a
+    // stricter alignment than `u16` needs.
+    let units = unsafe { slice::from_raw_parts(buffer.as_ptr().cast::<u16>(), buffer.len() * 4) };
+    let start = info
+        .szFullPath
+        .addr()
+        .checked_sub(buffer.as_ptr().addr())
+        .map(|offset| offset / 2)
+        .and_then(|start| units.get(start..))
+        .ok_or_else(|| WinError::from_code("PdhGetCounterInfoW", PDH_MORE_DATA))?;
+    Ok(wide::from_wide(start))
 }
 
-/// The NUL-terminated name `pointer` points at inside the buffer whose units are `units` and
-/// whose address is `base`, or `None` when it points elsewhere.
-fn name_at(units: &[u16], base: usize, pointer: *mut u16) -> Option<&[u16]> {
-    let start = pointer.addr().checked_sub(base)? / 2;
-    let rest = units.get(start..)?;
-    let end = rest.iter().position(|&unit| unit == 0)?;
-    Some(&rest[..end])
+/// The paths the wildcard `pattern` matches, asking again once when an instance appeared
+/// between sizing the list and filling it.
+fn expand(pattern: &str) -> Result<Vec<String>, WinError> {
+    match expand_once(pattern) {
+        Err(error) if error.code() == PDH_MORE_DATA => expand_once(pattern),
+        result => result,
+    }
 }
 
-/// A counter added to the query, before its channels are known.
-struct AddedCounter {
-    spec: &'static Spec,
-    counter: PDH_HCOUNTER,
+/// The paths the wildcard `pattern` matches: the list's size, then the list.
+#[expect(unsafe_code, reason = "PdhExpandWildCardPathW is a Win32 call")]
+fn expand_once(pattern: &str) -> Result<Vec<String>, WinError> {
+    let pattern = wide::wide(pattern.as_ref());
+    let mut len = 0;
+    // SAFETY: The pattern is NUL-terminated; a null list of length 0 asks for the length.
+    let status = unsafe {
+        PdhExpandWildCardPathW(
+            ptr::null(),
+            pattern.as_ptr(),
+            ptr::null_mut(),
+            &raw mut len,
+            0,
+        )
+    };
+    if status != PDH_MORE_DATA {
+        return Err(WinError::from_code("PdhExpandWildCardPathW", status));
+    }
+    let mut list = vec![0_u16; usize::try_from(len).unwrap_or(0) + 2];
+    let mut len = u32::try_from(list.len()).unwrap_or(u32::MAX);
+    // SAFETY: The list holds `len` units for the call to fill.
+    let status = unsafe {
+        PdhExpandWildCardPathW(
+            ptr::null(),
+            pattern.as_ptr(),
+            list.as_mut_ptr(),
+            &raw mut len,
+            0,
+        )
+    };
+    if status != 0 {
+        return Err(WinError::from_code("PdhExpandWildCardPathW", status));
+    }
+    Ok(list
+        .split(|&unit| unit == 0)
+        .take_while(|path| !path.is_empty())
+        .map(String::from_utf16_lossy)
+        .collect())
 }
 
-/// An instance and its channel's key.
-struct NamedInstance {
-    name: Vec<u16>,
-    key: InstanceKey,
+/// The instance name in `path`, which the wildcard `pattern` matched at its `(*)`. Either may
+/// start with a computer name, as expanded paths do.
+fn instance_of<'path>(pattern: &str, path: &'path str) -> Option<&'path str> {
+    let (prefix, suffix) = local_part(pattern).split_once("(*)")?;
+    local_part(path)
+        .strip_prefix(prefix)?
+        .strip_prefix('(')?
+        .strip_suffix(suffix)?
+        .strip_suffix(')')
+}
+
+/// `path` without its leading `\\computer`, if it has one.
+fn local_part(path: &str) -> &str {
+    path.strip_prefix(r"\\")
+        .and_then(|rest| rest.find('\\').map(|start| &rest[start..]))
+        .unwrap_or(path)
 }
 
 /// The value in `value`, or `None` when its status says it has none.
@@ -504,26 +480,13 @@ fn value_of(value: &PDH_FMT_COUNTERVALUE) -> Option<f64> {
     number.is_finite().then_some(number)
 }
 
-fn report(lane: PdhLane, state: SourceState) -> SourceReport {
-    SourceReport {
-        name: lane.name().to_owned(),
-        state,
-        detail: String::new(),
-    }
-}
-
 impl Source for PdhSource {
     fn name(&self) -> &'static str {
-        self.lane.name()
+        SOURCE
     }
 
     fn cadence(&self) -> SourceCadence {
-        match self.lane {
-            PdhLane::Fast => SourceCadence::Fast,
-            PdhLane::Slow => SourceCadence::Slow {
-                every: NonZeroU32::MIN,
-            },
-        }
+        SourceCadence::Fast
     }
 
     fn channels(&self) -> &[Channel] {
@@ -539,43 +502,24 @@ impl Source for PdhSource {
                 WinError::from_code("PdhCollectQueryData", status).to_string(),
             ));
         }
-        let counters = mem::take(&mut self.counters);
-        for counter in &counters {
-            match &counter.target {
-                Target::One(channel) => {
-                    let mut value = PDH_FMT_COUNTERVALUE::default();
-                    // SAFETY: The counter belongs to the open query and `value` is the
-                    // structure the call fills.
-                    let status = unsafe {
-                        PdhGetFormattedCounterValue(
-                            counter.handle.get(),
-                            FORMAT,
-                            ptr::null_mut(),
-                            &raw mut value,
-                        )
-                    };
-                    if status == 0
-                        && let Some(slot) = values.get_mut(*channel)
-                    {
-                        *slot = value_of(&value).map(|number| number * counter.scale);
-                    }
-                }
-                Target::Instances(instances) => {
-                    let result = self.for_each_instance(counter.handle.get(), |name, value| {
-                        if let Some(instance) =
-                            instances.iter().find(|instance| instance.name == name)
-                            && let Some(slot) = values.get_mut(instance.channel)
-                        {
-                            *slot = value.map(|number| number * counter.scale);
-                        }
-                    });
-                    if let Err(error) = result {
-                        tracing::debug!(%error, "a PDH counter array failed");
-                    }
-                }
+        for counter in &self.counters {
+            let mut value = PDH_FMT_COUNTERVALUE::default();
+            // SAFETY: The counter belongs to the open query and `value` is the structure the
+            // call fills.
+            let status = unsafe {
+                PdhGetFormattedCounterValue(
+                    counter.handle.get(),
+                    FORMAT,
+                    ptr::null_mut(),
+                    &raw mut value,
+                )
+            };
+            if status == 0
+                && let Some(slot) = values.get_mut(counter.channel)
+            {
+                *slot = value_of(&value).map(|number| number * counter.scale);
             }
         }
-        self.counters = counters;
         Ok(())
     }
 }
@@ -726,5 +670,39 @@ mod tests {
             "a disk without a letter"
         );
         assert_eq!(super::disk_queue_key("_Total"), None, "the total");
+    }
+
+    #[test]
+    fn instances_are_read_where_the_wildcard_matched() {
+        let pattern = r"\Processor Information(*)\Actual Frequency";
+        assert_eq!(
+            super::instance_of(
+                pattern,
+                r"\\HOST\Processor Information(0,5)\Actual Frequency"
+            ),
+            Some("0,5"),
+            "an expanded path names the computer"
+        );
+        assert_eq!(
+            super::instance_of(
+                r"\\HOST\Processor Information(*)\Actual Frequency",
+                r"\\HOST\Processor Information(0,5)\Actual Frequency"
+            ),
+            Some("0,5"),
+            "both name it"
+        );
+        assert_eq!(
+            super::instance_of(
+                r"\PhysicalDisk(*)\Avg. Disk sec/Transfer",
+                r"\PhysicalDisk(0 C: (boot))\Avg. Disk sec/Transfer"
+            ),
+            Some("0 C: (boot)"),
+            "parentheses inside the instance"
+        );
+        assert_eq!(
+            super::instance_of(pattern, r"\\HOST\Memory\Committed Bytes"),
+            None,
+            "another counter"
+        );
     }
 }

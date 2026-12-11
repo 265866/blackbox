@@ -7,9 +7,6 @@ use crate::win_error::WinError;
 #[must_use]
 #[derive(Debug, thiserror::Error)]
 pub enum DataDirError {
-    /// The `ProgramData` variable is missing.
-    #[error("the ProgramData environment variable isn't set")]
-    NoProgramData,
     /// A Win32 call failed.
     #[error(transparent)]
     Win(WinError),
@@ -27,14 +24,35 @@ pub enum DataDirError {
         /// The path.
         path: PathBuf,
     },
-    /// Someone other than SYSTEM or the Administrators group owns the directory.
+    /// A directory is where the ring or the log goes. Unlike a file or a link, it can't be
+    /// replaced by a rename.
     #[error(
-        "{path:?} is owned by someone other than SYSTEM or the Administrators group, so another \
-         user could have changed what is in it; delete it from an elevated prompt and start \
-         again"
+        "{path:?} is a directory where blackbox keeps a file; delete it from an elevated prompt \
+         and start again"
+    )]
+    NotAFile {
+        /// The path.
+        path: PathBuf,
+    },
+    /// Someone other than SYSTEM, `TrustedInstaller` or the Administrators group owns the
+    /// directory.
+    #[error(
+        "{path:?} is owned by someone other than SYSTEM, TrustedInstaller or the Administrators \
+         group, so another user could have changed what is in it; delete it from an elevated \
+         prompt and start again"
     )]
     UntrustedOwner {
         /// The directory.
+        path: PathBuf,
+    },
+    /// Someone other than SYSTEM, `TrustedInstaller` or the Administrators group owns the
+    /// directory the protected one goes in.
+    #[error(
+        "{path:?} is owned by someone other than SYSTEM, TrustedInstaller or the Administrators \
+         group, so its owner could replace what blackbox puts in it"
+    )]
+    UntrustedParent {
+        /// The directory above.
         path: PathBuf,
     },
 }

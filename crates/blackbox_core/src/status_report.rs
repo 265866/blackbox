@@ -5,7 +5,8 @@ use std::time::Duration;
 use crate::ring::{RingSnapshot, SessionEnd};
 use crate::sample::SampleFrame;
 use crate::source::SourceState;
-use crate::utc_micros::{UtcMicros, UtcOffset};
+use crate::time_zone::TimeZone;
+use crate::utc_micros::UtcMicros;
 
 /// What `blackbox status` prints: where the ring is, whether a recorder writes it, how fresh
 /// its newest sample is, how the last session ended, and what each source found.
@@ -20,7 +21,7 @@ pub struct StatusReport<'report> {
     /// The time now, to show how old the newest sample is.
     pub now: UtcMicros,
     /// The clock times are shown on.
-    pub offset: UtcOffset,
+    pub zone: &'report dyn TimeZone,
 }
 
 /// Whether a recorder has the ring open for writing.
@@ -43,13 +44,13 @@ impl Display for StatusReport<'_> {
                 f,
                 "Recorder:       recording, session {} since {}",
                 session.session,
-                session.started.local(self.offset)
+                session.started.local_in(self.zone)
             )?,
             (Some(session), WriterPresence::Idle) => match session.clean_stop {
                 Some(at) => writeln!(
                     f,
                     "Recorder:       stopped cleanly at {} (session {})",
-                    at.local(self.offset),
+                    at.local_in(self.zone),
                     session.session
                 )?,
                 None => writeln!(
@@ -64,7 +65,7 @@ impl Display for StatusReport<'_> {
             Some(frame) => writeln!(
                 f,
                 "Newest sample:  {}, {} ago (frame {})",
-                frame.sample.utc.local(self.offset),
+                frame.sample.utc.local_in(self.zone),
                 human(self.now.since(frame.sample.utc)),
                 frame.seq
             )?,
@@ -90,7 +91,7 @@ impl StatusReport<'_> {
                 f,
                 ", {} from {}",
                 human(newest.sample.utc.since(oldest.sample.utc)),
-                oldest.sample.utc.local(self.offset)
+                oldest.sample.utc.local_in(self.zone)
             )?;
         }
         writeln!(f)
@@ -105,7 +106,7 @@ impl StatusReport<'_> {
                 f,
                 "Before that:    session {} stopped cleanly at {}",
                 previous.session,
-                at.local(self.offset)
+                at.local_in(self.zone)
             ),
             SessionEnd::Unclean {
                 last_alive: Some(at),
@@ -113,7 +114,7 @@ impl StatusReport<'_> {
                 f,
                 "Before that:    session {} stopped without a clean shutdown; last sample {}",
                 previous.session,
-                at.local(self.offset)
+                at.local_in(self.zone)
             ),
             SessionEnd::Unclean { last_alive: None } => writeln!(
                 f,
@@ -238,7 +239,7 @@ mod tests {
             snapshot,
             writer,
             now: UtcMicros::from_micros(START + 2_500_000),
-            offset: UtcOffset::UTC,
+            zone: &UtcOffset::UTC,
         }
         .to_string()
     }

@@ -15,9 +15,9 @@ platform:
 
 1. Download the archive for your platform and `SHA256SUMS` from the release.
 2. Check the download as [Verify a release](verifying-releases.md) shows.
-3. Unpack the archive and move `blackbox.exe` to a directory it can stay in, such as
-   `C:\Program Files\blackbox`, and add that directory to your `PATH`. The service runs the file
-   from where it was when you installed the service, so don't move it afterwards. The
+3. Unpack the archive, move `blackbox.exe` to a directory of your choice, such as
+   `%LOCALAPPDATA%\Programs\blackbox`, and add that directory to your `PATH`. `blackbox install`
+   copies it to where the service runs it from, so this copy is only for the commands. The
    archive's `README.md` opens with a line that links to the repository at the release's tag,
    where its links and images work.
 
@@ -40,8 +40,10 @@ cargo install --locked --git https://github.com/265866/blackbox blackbox
    blackbox install
    ```
 
-   It creates `%ProgramData%\blackbox`, writable only by SYSTEM and Administrators, registers
-   the `blackbox` service to start with Windows, and starts it.
+   It creates `%ProgramData%\blackbox`, writable only by SYSTEM and Administrators, copies the
+   program to `%ProgramFiles%\blackbox\blackbox.exe`, which only administrators can change,
+   registers that copy as the `blackbox` service to start with Windows, and starts it. The
+   service never runs the file you started `install` from, which a user could replace.
 
 3. Check it from any prompt:
 
@@ -55,8 +57,8 @@ elevated prompt; it doesn't ask Windows to elevate it.
 ## Update
 
 1. From an elevated prompt, run `blackbox uninstall`. The ring stays.
-2. Replace `blackbox.exe` with the new release, at the same path.
-3. Run `blackbox install` again.
+2. Replace your `blackbox.exe` with the new release.
+3. Run `blackbox install` again, which copies the new version for the service.
 
 A release that changes the ring's format says so in [CHANGELOG.md](../CHANGELOG.md). The new
 version then refuses the old `ring.bin` with an error that names it; move it away to keep it, or
@@ -64,5 +66,6 @@ delete it.
 
 ## Remove
 
-1. From an elevated prompt, run `blackbox uninstall`.
-2. Delete `%ProgramData%\blackbox` and `blackbox.exe`.
+1. From an elevated prompt, run `blackbox uninstall`. It stops and removes the service, its
+   event log source and `%ProgramFiles%\blackbox`.
+2. Delete `%ProgramData%\blackbox`, which holds the ring and the log, and your `blackbox.exe`.

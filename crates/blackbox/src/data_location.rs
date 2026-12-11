@@ -2,7 +2,7 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use blackbox_win::Elevation;
+use blackbox_win::{Elevation, FileAccess};
 
 /// The ring's file name in the data directory.
 const RING_FILE: &str = "ring.bin";
@@ -14,6 +14,7 @@ const LOG_FILE: &str = "blackbox.log";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DataLocation {
     dir: PathBuf,
+    access: FileAccess,
 }
 
 /// What a command does with the data directory.
@@ -40,7 +41,10 @@ impl DataLocation {
                 fs::create_dir_all(&dir)
                     .map_err(|error| format!("creating {} failed: {error}", dir.display()))?;
             }
-            return Ok(Self { dir });
+            return Ok(Self {
+                dir,
+                access: FileAccess::AsCreated,
+            });
         }
         let dir = blackbox_win::program_data_dir()?;
         if data_use == DataUse::Record {
@@ -55,15 +59,21 @@ impl DataLocation {
             }
             blackbox_win::prepare_protected_dir(&dir)?;
         }
-        Ok(Self { dir })
+        Ok(Self {
+            dir,
+            access: FileAccess::Protected,
+        })
     }
 
     /// The service's directory, `%ProgramData%\blackbox`, created writable by SYSTEM and
-    /// administrators alone.
+    /// administrators alone, or given that access again when it exists.
     pub(crate) fn for_service() -> Result<Self, Box<dyn Error>> {
         let dir = blackbox_win::program_data_dir()?;
         blackbox_win::prepare_protected_dir(&dir)?;
-        Ok(Self { dir })
+        Ok(Self {
+            dir,
+            access: FileAccess::Protected,
+        })
     }
 
     /// The data directory.
@@ -79,5 +89,12 @@ impl DataLocation {
     /// The service's log file.
     pub(crate) fn log(&self) -> PathBuf {
         self.dir.join(LOG_FILE)
+    }
+
+    /// Who may change the ring and the log: in `%ProgramData%\blackbox` a file only SYSTEM or
+    /// administrators could have changed is kept with the directory's access list and any other
+    /// is replaced by a new one, and in a directory of the user's own they keep what they have.
+    pub(crate) fn file_access(&self) -> FileAccess {
+        self.access
     }
 }

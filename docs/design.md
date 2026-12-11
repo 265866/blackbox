@@ -46,31 +46,40 @@ Three crates, each with one job:
 ### Threads
 
 ```text
-fast lane (100 ms timer) ── reads fast sources ─┐
-                                                ├─> board of latest values ─> sample ─> queue
-slow lane (1 s timer) ──── reads slow sources ──┘                                         │
-                                                                                          v
-writer (250 ms timer) ── commits queued samples to the ring, write-through ───────────────┘
+worker per source (its own timer) ── reads its source ─┐
+                                                       ├─> board of latest values and ages
+worker per source (its own timer) ── reads its source ─┘                │
+                                                                        v
+sampler (100 ms timer) ── copies the board into a sample ─> queue ─> writer (250 ms timer)
+                                                                     commits to the ring,
+                                                                     write-through
 ```
 
-The fast lane never waits on the disk or on a slow source. The NVMe health query runs on the
-slow lane, so a storage stall that blocks it can't delay a sample, and a stalled write blocks
-only the writer while samples queue for up to a minute.
+Every source runs on a worker thread of its own: the fast ones every 100 ms, NVML's slow
+channels every second and the NVMe health log every 10 seconds. A worker puts each value on the
+board with the time it last changed. The sampler never reads a source and the writer never
+waits on one, so a read that never returns, such as a driver call during a GPU reset or a
+storage query during a disk stall, stalls only its own worker. Its channels keep their last
+value with a growing age, which `tail --ages` shows, and the log names the source once its read
+has run for 5 seconds. A stalled write blocks only the writer while samples queue for up to a
+minute.
 
-Each lane waits on a high-resolution periodic waitable timer and a shared stop event. Ctrl+C,
-the service's stop and preshutdown requests, and `run --duration` all signal that event, and
-the writer then commits what is queued and writes the clean-shutdown marker.
+Every thread waits on a high-resolution periodic waitable timer and a shared stop event.
+Ctrl+C, the service's stop and preshutdown requests, and `run --duration` all signal that event.
+The writer then commits what is queued and writes the clean-shutdown marker, and the stop waits
+up to 2 seconds for the workers. A worker still stuck in a read is left behind and ends with
+the process. The service reports the stop as pending with a 5-second wait hint meanwhile.
+`sampler.busy` is the time the fast sources spent reading since the sample before.
 
 ### Sources
 
-| Source | Lane | Channels | Notes |
+| Source | Every | Channels | Notes |
 | --- | --- | --- | --- |
-| `pdh` | fast | CPU package, core, graphics and DRAM power from the Energy Meter (RAPL); CPU frequency, utility, limit flags, DPC and interrupt time; per-processor frequency; disk latency and queue | English counter names, so any display language works. Collecting these costs about 0.35 ms a tick, most of the recorder's CPU time. |
-| `pdh-slow` | slow, 1 s | Memory commit, commit limit and available memory | A second query, so the fast one stays small |
-| `nvml` | fast | Per NVIDIA GPU: temperature, power, graphics, SM and memory clocks, utilization, performance state, clock-event reasons | `nvml.dll` loaded from System32 only |
-| `nvml-slow` | slow, 1 s | Fan speed, PCIe link generation and width | These calls cost about 0.5 ms each |
-| `d3dkmt` | fast | Per adapter: temperature, power as a share of its limit, fan speed, memory clock | Vendor-neutral; the summary GPU temperature when NVML is absent |
-| `nvme` | slow, 10 s | Per NVMe drive: composite and sensor temperatures, spare, wear, unsafe shutdowns, media errors | Health log page 02h through `IOCTL_STORAGE_QUERY_PROPERTY`, with no access rights |
+| `pdh` | 100 ms | CPU package, core, graphics and DRAM power from the Energy Meter (RAPL); CPU frequency, utility, limit flags, DPC and interrupt time; per-processor frequency; disk latency and queue; memory commit, commit limit and available memory | English counter names, so any display language works: each wildcard counter is added in English, and its localized path expanded once when the source opens. Collecting these is most of the recorder's CPU time. |
+| `nvml` | 100 ms | Per NVIDIA GPU: temperature, power, graphics, SM and memory clocks, utilization, performance state, clock-event reasons | `nvml.dll` loaded from System32 only |
+| `nvml-slow` | 1 s | Fan speed, PCIe link generation and width | These calls cost about 0.5 ms each |
+| `d3dkmt` | 100 ms | Per adapter: temperature, power as a share of its limit, fan speed, memory clock | Vendor-neutral; the summary GPU temperature when NVML is absent |
+| `nvme` | 10 s | Per NVMe drive: composite and sensor temperatures, spare, wear, unsafe shutdowns, media errors | Health log page 02h through `IOCTL_STORAGE_QUERY_PROPERTY`, with no access rights |
 
 ### The ring
 
@@ -131,16 +140,80 @@ recommends over `FlushFileBuffers` after every write. The file is zero-filled wh
 created and its timestamps are frozen, so a commit never changes the file's metadata. Whether a
 drive honors write-through on power loss can only be proved by pulling the plug.
 
+### One recorder per ring
+
+A recorder opens the ring denying other writers, so a second recorder can't open it, and holds
+an exclusive lock on one byte far past the ring's end. `status` asks for a shared lock on that
+byte and lets go of it at once: refused means a recorder is writing. The lock belongs to the
+ring itself, so no other user can take it first under another name, as one could with a named
+mutex, and Windows lets go of it when the recorder's process ends, however it ends. A recorder
+that finds the lock taken keeps trying until 100 ms have passed, which waits out `status`; its
+last wait can end up to one Windows timer tick late, about 16 ms. Asking whether a writer has
+the ring by opening it with a sharing mode that conflicts would also conflict with a recorder
+starting at that moment, so `status` opens the ring only sharing it with writers. A
+program that holds the ring open denying writers, or holds the shared lock, before a recorder
+starts still stops it, as any file a writer needs can be held; the recorder then fails, saying
+another program has the ring open, rather than that another recorder is writing it.
+
 ### The data directory
 
 The service records into `%ProgramData%\blackbox`, created with an access list that lets only
-SYSTEM and Administrators write, and refused if it already exists with another owner or as a
-link. The service writes there as SYSTEM, so a directory a user could change would let them
-redirect those writes. Recording there from a prompt needs elevation for the same reason;
-`--data-dir` or `BLACKBOX_DATA_DIR` records anywhere else without it.
+SYSTEM and Administrators write, and refused if it exists with another owner or as a link, or if
+the directory above it is owned by anyone but SYSTEM, `TrustedInstaller` or Administrators. Both
+`%ProgramData%` and `%ProgramFiles%` come from Windows's known folders, not from the environment
+variables, which a user can set for their own elevated prompts too. On every start the service
+replaces the directory's access list with that one again, which Windows passes on to each file
+that inherits from it, and refuses to start when it can't. Before it opens the ring or the
+log, it looks at who owns what is at that name, without following a link. A file that SYSTEM,
+`TrustedInstaller` or Administrators owns is kept, refused if it is a link or has a second name,
+and given the directory's access list on its open handle. Only an administrator can have given
+such a file an access list of its own, since under `%ProgramData%` users may only add to
+directories. Setting the list again stops any handle opened after that from getting more than
+the list allows, but a handle someone opened earlier keeps the rights it was opened with. A file
+or link anyone else owns, such as one planted before the directory was secured, is replaced by a
+new empty file owned by Administrators, and so are a file whose access list leaves SYSTEM out, so
+that its owner can't be read, and a link to a directory: the new file is created under a random
+name and renamed over the old one by handle, with POSIX semantics. Resetting the owner and access list of the
+planted file would not be enough, since a handle its planter opened earlier keeps the rights it
+was opened with, including the right to grant access again. After the replacement such a handle
+still works, but on a file that no longer has a name, so nothing written through it reaches the
+service's files. A replaced ring starts empty, since nothing in it can be trusted, and the
+service logs each replacement. A planter who holds the file open without sharing deletion stops
+the replacement, so the service refuses to start, with that file untouched, until they close it.
+A directory at that name is refused the same way, since nothing can be renamed over it. A crash
+between creating the new file and renaming it leaves the new file under its random name, so on
+every start the service removes any file of that exact form, the ring's or the log's name, a dot,
+16 lowercase hexadecimal digits and `.new`, from the data directory.
+The log is opened denying other writers. The service writes there as SYSTEM, so a directory
+or file a user could change would let them redirect those writes. Recording there from a prompt
+needs elevation for the same reason; `--data-dir` or `BLACKBOX_DATA_DIR` records anywhere else
+without it, and leaves the files' access as it is.
+
+### The installed executable
+
+`install` copies the running executable to `%ProgramFiles%\blackbox\blackbox.exe`, a directory
+given the same access list as the data directory and under the same checks, and registers that
+copy as the service. A `LocalSystem` service that ran a file in a user's directory, such as where
+`cargo install` puts it, would run whatever that user put there with SYSTEM's rights. The
+service restarts 5 seconds after every failure, whether the process crashed or stopped with an
+error.
+
+### The event log
+
+A failure the service can't write to its own log, such as a data directory it can't secure or
+a log it can't open, goes to the Windows Application log under the source `blackbox`. `install`
+registers that source with `%SystemRoot%\System32\netmsg.dll` as its message file, whose message
+3299 shows the text it is given, and every Windows has it. `uninstall` removes the source.
+
+### Local time
+
+`status` and `tail` show each time at the offset from UTC that local time had at that moment,
+converted by Windows from its time zone and its daylight saving rules for that year, so samples
+recorded before a daylight saving change keep their own hour.
 
 ### Stable channel ids
 
 Hashing the key gives every channel a fixed id without a registry, so frames from an earlier
-session still decode when the catalog changed, such as after a GPU was swapped. Two keys that
-hash alike are refused when the recorder starts.
+session still decode when the catalog changed, such as after a GPU was swapped. A source with a
+channel whose key hashes like another's is left out, and `blackbox status` shows it as failed
+with the reason.

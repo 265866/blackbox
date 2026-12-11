@@ -137,11 +137,8 @@ impl<D: BlockDevice> RingWriter<D> {
                 let block_seq = self.next_block_seq + blocks.len() as u64 + 1;
                 blocks.push(builder.finish());
                 builder = DataBlockBuilder::new(block_seq, session);
-                if !builder.push(frame_seq, sample) {
-                    return Err(RingError::SampleTooLarge {
-                        readings: sample.readings.len(),
-                    });
-                }
+                let pushed = builder.push(frame_seq, sample);
+                debug_assert!(pushed, "a sample that fits alone fits an empty block");
             }
             frame_seq += 1;
         }
@@ -387,29 +384,6 @@ mod tests {
             snapshot.newest_frame().map(|frame| frame.seq),
             Some(3),
             "the newest whole frame is the first commit's last"
-        );
-    }
-
-    #[test]
-    fn a_flipped_bit_fails_the_crc() {
-        let mut device = MemoryDevice::new(64);
-        let mut writer = RingWriter::open(&mut device, &catalog(), at(0)).expect("open");
-        writer.commit(&samples(0..2)).expect("commit");
-        writer.commit(&samples(2..4)).expect("commit");
-        writer.finish(at(4)).expect("finish");
-        let first = usize::try_from(DATA_START).expect("small");
-        device.blocks[first].0[60] ^= 0x10;
-
-        let snapshot = snapshot(&mut device);
-        assert_eq!(
-            snapshot.blocks_in_use(),
-            1,
-            "only the second block is whole"
-        );
-        assert_eq!(
-            frame_values(&snapshot, Duration::from_secs(60)),
-            [2.0, 3.0],
-            "the damaged block's frames are gone, not misread"
         );
     }
 

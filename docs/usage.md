@@ -15,9 +15,11 @@ The commands are for PowerShell or Command Prompt.
    blackbox install
    ```
 
-   The service runs `blackbox service` as `LocalSystem`, starts with Windows, and restarts
-   itself 5 seconds after a failure. It records into `%ProgramData%\blackbox`. Install from the
-   place the program will stay, since the service runs that file.
+   `install` copies the program to `%ProgramFiles%\blackbox\blackbox.exe`, where only
+   administrators can change it, and registers that copy as the service. The service runs
+   `blackbox service` as `LocalSystem`, starts with Windows, and restarts itself 5 seconds after
+   a failure. It records into `%ProgramData%\blackbox`. A failure the service can't put in its
+   own log goes to the Windows Application log, under the source `blackbox`.
 
 3. Check that it records, from any prompt:
 
@@ -27,8 +29,9 @@ The commands are for PowerShell or Command Prompt.
 
    `Recorder:` says `recording`, and `Newest sample:` is less than a second old.
 
-To stop and remove the service, run `blackbox uninstall` from an elevated prompt. The ring and
-log stay in `%ProgramData%\blackbox` until you delete the directory.
+To stop and remove the service, run `blackbox uninstall` from an elevated prompt. It also
+removes the copy in `%ProgramFiles%\blackbox` and the event log source. The ring and log stay in
+`%ProgramData%\blackbox` until you delete the directory.
 
 ## Record in the foreground
 
@@ -86,8 +89,8 @@ then starts to overwrite the crash.
 | `blackbox run [--duration SECONDS]` | Records in the foreground until Ctrl+C or the duration ends. |
 | `blackbox status` | Shows the ring, whether a recorder writes it, the newest sample, how the last session ended, and every source and channel. |
 | `blackbox tail [--seconds N] [--channel TEXT]... [--all] [--ages]` | Prints the samples of the last `N` seconds before the newest, 5 by default, one row each. |
-| `blackbox install` | Registers and starts the service. Needs an elevated prompt. |
-| `blackbox uninstall` | Stops and removes the service, keeping its files. Needs an elevated prompt. |
+| `blackbox install` | Copies the program to `%ProgramFiles%\blackbox`, registers that copy as the service and starts it. Needs an elevated prompt. |
+| `blackbox uninstall` | Stops and removes the service and the copy, keeping the ring and log. Needs an elevated prompt. |
 | `blackbox service` | The service's entry point. The service control manager runs it; from a prompt it fails. |
 
 Every command takes `--data-dir PATH`, or reads `BLACKBOX_DATA_DIR`. Each exits 0 on success, 1
@@ -107,8 +110,7 @@ directory.
 
 | Source | Reads | Every |
 | --- | --- | --- |
-| `pdh` | CPU power (RAPL), frequency, utility and limit flags, disk latency and queue | 100 ms |
-| `pdh-slow` | Memory commit and available memory | 1 s |
+| `pdh` | CPU power (RAPL), frequency, utility and limit flags, disk latency and queue, memory commit and available memory | 100 ms |
 | `nvml` | NVIDIA GPU temperature, power, clocks, utilization and clock-event reasons | 100 ms |
 | `nvml-slow` | NVIDIA GPU fan speed and PCIe link | 1 s |
 | `d3dkmt` | Every GPU's temperature, power share, fan speed and memory clock | 100 ms |
@@ -117,3 +119,6 @@ directory.
 None needs a driver or elevation. A source that has nothing to read here, such as NVML without
 an NVIDIA GPU, shows as `absent` in `blackbox status`. A source that fails while recording is
 retried with a growing delay, up to once a minute, and the log says when it fails and recovers.
+A source whose read stops returning, such as a GPU driver during a reset, keeps its last values
+with a growing age, shown by `--ages`, while every other source keeps updating; the log names it
+after 5 seconds.

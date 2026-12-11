@@ -1,13 +1,17 @@
+use std::fmt::Debug;
 use std::num::NonZeroU32;
+use std::time::Duration;
 
 use crate::channel::Channel;
+use crate::recorder::FAST_PERIOD;
 
 /// A sensor source, such as the Windows performance counters or NVML.
 ///
-/// The recorder calls [`Source::sample`] on the lane its [`Source::cadence`] picks. A source
-/// that fails is marked unavailable and retried with a growing delay; it never stops the
-/// recorder.
-pub trait Source: Send {
+/// The recorder reads each source on a worker thread of its own, every
+/// [`SourceCadence::period`]. A source that fails is marked unavailable and retried with a
+/// growing delay, and one whose read never returns only leaves its channels to age; neither
+/// stops the recorder.
+pub trait Source: Send + Debug {
     /// The short name shown in `blackbox status`, such as `pdh`.
     fn name(&self) -> &str;
 
@@ -31,15 +35,24 @@ pub trait Source: Send {
 /// How often a source is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceCadence {
-    /// On every tick of the fast lane, every 100 ms.
+    /// Every [`FAST_PERIOD`], 100 ms.
     Fast,
-    /// On every `every`th tick of the slow lane, which ticks once a second. A slow source runs
-    /// on a thread of its own, so a read that blocks, such as a storage query during a disk
-    /// stall, never delays the fast lane.
+    /// Every `every` seconds.
     Slow {
         /// Seconds between reads.
         every: NonZeroU32,
     },
+}
+
+impl SourceCadence {
+    /// The time between reads.
+    #[must_use]
+    pub fn period(self) -> Duration {
+        match self {
+            Self::Fast => FAST_PERIOD,
+            Self::Slow { every } => Duration::from_secs(u64::from(every.get())),
+        }
+    }
 }
 
 /// Why a source can't be read.

@@ -1,6 +1,8 @@
 use std::fmt::{self, Display, Formatter};
 use std::time::Duration;
 
+use crate::time_zone::TimeZone;
+
 /// A wall-clock time: microseconds since 1970-01-01 00:00:00 UTC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct UtcMicros(i64);
@@ -30,6 +32,12 @@ impl UtcMicros {
     pub fn minus(self, span: Duration) -> Self {
         let micros = i64::try_from(span.as_micros()).unwrap_or(i64::MAX);
         Self(self.0.saturating_sub(micros))
+    }
+
+    /// This time on the clock of `zone`, at the offset it has at this time.
+    #[must_use]
+    pub fn local_in(self, zone: &dyn TimeZone) -> LocalTime {
+        self.local(zone.offset_at(self))
     }
 
     /// This time on a clock `offset` from UTC.
@@ -94,6 +102,12 @@ pub struct LocalTime {
 }
 
 impl LocalTime {
+    /// The offset from UTC of the clock it is on.
+    #[must_use]
+    pub fn offset(&self) -> UtcOffset {
+        self.offset
+    }
+
     /// The time of day alone, such as `15:02:24.862`.
     #[must_use]
     pub fn time_of_day(&self) -> String {

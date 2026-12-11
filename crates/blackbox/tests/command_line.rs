@@ -1,6 +1,6 @@
 //! Tests for the command line of `blackbox`.
 
-use std::io::{BufRead as _, BufReader};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::{env, fs, process, thread};
@@ -108,13 +108,11 @@ fn a_timed_run_stops_cleanly_and_its_samples_read_back() {
     );
 }
 
-#[test]
-fn a_killed_recorder_reads_as_an_unclean_stop() {
-    let scratch = ScratchDir::new("killed-run");
-    let dir = scratch
-        .0
-        .to_str()
-        .expect("the temporary directory is UTF-8");
+/// Starts a recorder in `dir`, waits until it logs its start, and kills it.
+fn record_and_kill(dir: &Path) {
+    use std::io::BufRead as _;
+
+    let dir = dir.to_str().expect("the temporary directory is UTF-8");
     let mut child = Command::new(env!("CARGO_BIN_EXE_blackbox"))
         .args(["--data-dir", dir, "run"])
         .env_remove("BLACKBOX_DATA_DIR")
@@ -129,6 +127,12 @@ fn a_killed_recorder_reads_as_an_unclean_stop() {
     assert!(started, "the recorder should log its start");
     child.kill().expect("the recorder should be killable");
     child.wait().expect("the killed recorder should be reaped");
+}
+
+#[test]
+fn a_killed_recorder_reads_as_an_unclean_stop() {
+    let scratch = ScratchDir::new("killed-run");
+    record_and_kill(&scratch.0);
 
     let status = run_in(&scratch.0, &["status"]);
     assert!(status.status.success(), "status should succeed: {status:?}");
@@ -136,6 +140,31 @@ fn a_killed_recorder_reads_as_an_unclean_stop() {
     assert!(
         report.contains("Recorder:       stopped without a clean shutdown (session 1)"),
         "{report}"
+    );
+}
+
+#[test]
+fn the_next_session_keeps_how_the_one_before_it_ended() {
+    let scratch = ScratchDir::new("restart");
+    record_and_kill(&scratch.0);
+    let recorded = run_in(&scratch.0, &["run", "--duration", "1"]);
+    assert!(
+        recorded.status.success(),
+        "the second run should succeed: {recorded:?}"
+    );
+
+    let status = run_in(&scratch.0, &["status"]);
+    assert!(status.status.success(), "status should succeed: {status:?}");
+    let report = stdout(&status);
+    assert!(
+        report.contains("Recorder:       stopped cleanly at"),
+        "the second session: {report}"
+    );
+    assert!(report.contains("(session 2)"), "{report}");
+    assert!(
+        report.contains("Before that:    session 1 stopped without a clean shutdown"),
+        "the killed session's verdict survives the restart, with its last sample when the kill \
+         came after the first commit: {report}"
     );
 }
 

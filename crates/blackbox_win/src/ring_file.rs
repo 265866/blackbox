@@ -2,17 +2,24 @@ use std::fs::{File, OpenOptions};
 use std::os::windows::fs::{FileExt as _, OpenOptionsExt as _};
 use std::os::windows::io::AsRawHandle as _;
 use std::path::{Path, PathBuf};
-use std::{io, mem, ptr, slice};
+use std::time::{Duration, Instant};
+use std::{io, mem, ptr, slice, thread};
 
 use blackbox_core::{BLOCK_SIZE, Block, BlockDevice, WriterPresence};
-use windows_sys::Win32::Foundation::{ERROR_SHARING_VIOLATION, FILETIME};
+use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, FILETIME};
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_NO_BUFFERING,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_WRITE_THROUGH, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_STORAGE_INFO, FileStorageInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-    SetFileTime,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_WRITE_THROUGH, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_STORAGE_INFO, FileStorageInfo, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
+    SetFileTime, UnlockFileEx,
 };
+use windows_sys::Win32::System::IO::OVERLAPPED;
 
+use crate::data_dir;
+use crate::data_dir_error::DataDirError;
+use crate::file_access::FileAccess;
+use crate::found::Found;
 use crate::win_error::WinError;
 
 /// The blocks zeroed per write when a new ring file is preallocated, 1 MiB.
@@ -31,33 +38,43 @@ pub struct RingFile {
 
 impl RingFile {
     /// Opens the ring at `path` for a recorder, creating and preallocating it with `blocks`
-    /// zero blocks if it doesn't exist.
+    /// zero blocks if it doesn't exist, as [`FileAccess`] says for `access`. A ring that has
+    /// to be replaced, since someone other than SYSTEM, `TrustedInstaller` or the
+    /// Administrators group owned it, starts empty.
+    ///
+    /// While it is open the recorder holds an exclusive lock on one byte far past its end, which
+    /// [`RingFile::writer_presence`] looks for.
     ///
     /// # Errors
     ///
-    /// Returns an error when another recorder has the file open, the file is a link or has more
-    /// than one name, the volume's sectors don't divide a block, or a call fails.
-    pub fn open_for_recording(path: &Path, blocks: u64) -> Result<Self, RingFileError> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .share_mode(FILE_SHARE_READ)
-            .custom_flags(
-                FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH | FILE_FLAG_OPEN_REPARSE_POINT,
-            )
-            .open(path)
-            .map_err(|source| {
-                if source.raw_os_error() == i32::try_from(ERROR_SHARING_VIOLATION).ok() {
-                    RingFileError::AlreadyRecording {
-                        path: path.to_owned(),
-                    }
-                } else {
-                    RingFileError::io("opening", path, source)
-                }
-            })?;
-        check_single_plain_file(&file, path)?;
+    /// Returns an error when another recorder has the file open, another program has it open
+    /// and won't share it with a writer, the file is a link or has more than one name, it can't
+    /// be checked, given its access list or replaced, the volume's sectors don't divide a block,
+    /// or a call fails.
+    pub fn open_for_recording(
+        path: &Path,
+        blocks: u64,
+        access: FileAccess,
+    ) -> Result<Self, RingFileError> {
+        let opened = data_dir::open_in_data_dir(
+            path,
+            access,
+            open_exclusive,
+            |file| check_single_plain_file(file, path),
+            |source| RingFileError::Secure {
+                path: path.to_owned(),
+                source,
+            },
+        )?;
+        let file = opened.file;
+        take_writer_lock(&file, path)?;
+        if opened.found == Found::Replaced {
+            tracing::warn!(
+                path = %path.display(),
+                "the ring was owned by someone other than SYSTEM, TrustedInstaller or the \
+                 Administrators group, so it was replaced by a new, empty one"
+            );
+        }
         check_sector_size(&file, path)?;
         freeze_timestamps(&file, path);
         let len = file
@@ -73,7 +90,8 @@ impl RingFile {
         Ok(ring)
     }
 
-    /// Opens the ring at `path` to read it while a recorder may be writing it.
+    /// Opens the ring at `path` to read it while a recorder may be writing it, sharing it with
+    /// any writer, so a recorder can start while it is open.
     ///
     /// # Errors
     ///
@@ -81,7 +99,7 @@ impl RingFile {
     pub fn open_for_reading(path: &Path) -> Result<Self, RingFileError> {
         let file = OpenOptions::new()
             .read(true)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
             .custom_flags(FILE_FLAG_NO_BUFFERING)
             .open(path)
             .map_err(|source| RingFileError::io("opening", path, source))?;
@@ -93,25 +111,25 @@ impl RingFile {
         Ok(Self { file, blocks })
     }
 
-    /// Whether a recorder has the ring at `path` open for writing, found by asking to open it
-    /// while denying other writers: Windows refuses while one has it open.
+    /// Whether a recorder is writing the ring at `path`, found by asking for a shared lock on
+    /// the byte a recorder locks exclusively. The ring is opened sharing it with
+    /// writers, and the lock is let go at once, so it never stops a recorder from starting.
     ///
     /// # Errors
     ///
-    /// Returns an error when the file can't be opened for another reason, such as not
-    /// existing.
+    /// Returns an error when the file can't be opened, such as when it doesn't exist, or locked
+    /// for another reason.
     pub fn writer_presence(path: &Path) -> Result<WriterPresence, RingFileError> {
-        match OpenOptions::new()
+        let file = OpenOptions::new()
             .read(true)
-            .share_mode(FILE_SHARE_READ)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
             .open(path)
-        {
-            Ok(_) => Ok(WriterPresence::Idle),
-            Err(source) if source.raw_os_error() == i32::try_from(ERROR_SHARING_VIOLATION).ok() => {
-                Ok(WriterPresence::Writing)
-            }
-            Err(source) => Err(RingFileError::io("opening", path, source)),
+            .map_err(|source| RingFileError::io("opening", path, source))?;
+        if !lock_writer_byte(&file, ByteLock::Shared).map_err(RingFileError::Win)? {
+            return Ok(WriterPresence::Writing);
         }
+        unlock_writer_byte(&file).map_err(RingFileError::Win)?;
+        Ok(WriterPresence::Idle)
     }
 
     /// Sizes the new file and writes zeros over all of it.
@@ -181,6 +199,114 @@ impl BlockDevice for RingFile {
     }
 }
 
+/// Opens the ring at `path` to write it unbuffered and write-through, creating it, without
+/// following a link, and denying other writers.
+fn open_exclusive(path: &Path) -> Result<File, RingFileError> {
+    let opened = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(
+            FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH | FILE_FLAG_OPEN_REPARSE_POINT,
+        )
+        .open(path);
+    match opened {
+        Ok(file) => Ok(file),
+        Err(source) if source.raw_os_error() == i32::try_from(ERROR_SHARING_VIOLATION).ok() => {
+            if RingFile::writer_presence(path)? == WriterPresence::Writing {
+                Err(RingFileError::AlreadyRecording {
+                    path: path.to_owned(),
+                })
+            } else {
+                Err(RingFileError::HeldOpen {
+                    path: path.to_owned(),
+                })
+            }
+        }
+        Err(source) => Err(RingFileError::io("opening", path, source)),
+    }
+}
+
+/// The byte a recorder locks while it writes the ring: far past the end of any ring a volume
+/// can hold, so the lock never covers data a reader reads.
+const WRITER_BYTE: u64 = 1 << 62;
+
+/// How long a recorder keeps asking for its lock before giving up, far longer than a reader
+/// holds its shared lock for.
+const WRITER_LOCK_WAIT: Duration = Duration::from_millis(100);
+
+/// How long a recorder waits between asking for its lock.
+const WRITER_LOCK_RETRY: Duration = Duration::from_millis(5);
+
+/// How [`WRITER_BYTE`] is locked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ByteLock {
+    /// By the recorder writing the ring, alone.
+    Exclusive,
+    /// By a reader asking whether a recorder holds it.
+    Shared,
+}
+
+/// Takes the recorder's lock on the ring `file` at `path`, waiting out a reader that holds its
+/// shared lock for a moment.
+fn take_writer_lock(file: &File, path: &Path) -> Result<(), RingFileError> {
+    let deadline = Instant::now() + WRITER_LOCK_WAIT;
+    loop {
+        if lock_writer_byte(file, ByteLock::Exclusive).map_err(RingFileError::Win)? {
+            return Ok(());
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(RingFileError::HeldOpen {
+                path: path.to_owned(),
+            });
+        }
+        thread::sleep(WRITER_LOCK_RETRY.min(deadline - now));
+    }
+}
+
+/// Locks [`WRITER_BYTE`] of `file` as `lock` asks, without waiting: `false` when another
+/// handle holds a lock that conflicts.
+#[expect(unsafe_code, reason = "LockFileEx is a Win32 call")]
+fn lock_writer_byte(file: &File, lock: ByteLock) -> Result<bool, WinError> {
+    let flags = match lock {
+        ByteLock::Exclusive => LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+        ByteLock::Shared => LOCKFILE_FAIL_IMMEDIATELY,
+    };
+    let mut overlapped = writer_byte_overlapped();
+    // SAFETY: The handle is the open file, which is synchronous, so the call is done with
+    // `overlapped` when it returns.
+    if unsafe { LockFileEx(file.as_raw_handle(), flags, 0, 1, 0, &raw mut overlapped) } != 0 {
+        return Ok(true);
+    }
+    match WinError::last("LockFileEx") {
+        error if error.code() == ERROR_LOCK_VIOLATION => Ok(false),
+        error => Err(error),
+    }
+}
+
+/// Lets go of the lock on [`WRITER_BYTE`] that this handle holds.
+#[expect(unsafe_code, reason = "UnlockFileEx is a Win32 call")]
+fn unlock_writer_byte(file: &File) -> Result<(), WinError> {
+    let mut overlapped = writer_byte_overlapped();
+    // SAFETY: As in `lock_writer_byte`.
+    if unsafe { UnlockFileEx(file.as_raw_handle(), 0, 1, 0, &raw mut overlapped) } == 0 {
+        return Err(WinError::last("UnlockFileEx"));
+    }
+    Ok(())
+}
+
+/// The `OVERLAPPED` that places a lock at [`WRITER_BYTE`].
+fn writer_byte_overlapped() -> OVERLAPPED {
+    let mut overlapped = OVERLAPPED::default();
+    overlapped.Anonymous.Anonymous.Offset =
+        u32::try_from(WRITER_BYTE & u64::from(u32::MAX)).unwrap_or(0);
+    overlapped.Anonymous.Anonymous.OffsetHigh = u32::try_from(WRITER_BYTE >> 32).unwrap_or(0);
+    overlapped
+}
+
 /// `blocks` as the bytes they hold.
 #[expect(
     unsafe_code,
@@ -217,9 +343,10 @@ fn whole_blocks(len: u64, path: &Path) -> Result<u64, RingFileError> {
 }
 
 /// Refuses a file that is a link or has a second name, which could make the writes land
-/// somewhere other than the data directory.
+/// somewhere other than the data directory. The file must have been opened with
+/// `FILE_FLAG_OPEN_REPARSE_POINT`, so a link is opened itself rather than followed.
 #[expect(unsafe_code, reason = "GetFileInformationByHandle is a Win32 call")]
-fn check_single_plain_file(file: &File, path: &Path) -> Result<(), RingFileError> {
+pub(crate) fn check_single_plain_file(file: &File, path: &Path) -> Result<(), RingFileError> {
     // SAFETY: BY_HANDLE_FILE_INFORMATION is plain data, for which zero bytes are valid.
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { mem::zeroed() };
     // SAFETY: The handle is the open file and `info` is the structure the call fills.
@@ -322,11 +449,28 @@ pub enum RingFileError {
         /// The file.
         path: PathBuf,
     },
+    /// A program other than a recorder has the file open and won't share it with a writer.
+    #[error(
+        "another program has {path:?} open and won't let blackbox write to it; close it and \
+         start again"
+    )]
+    HeldOpen {
+        /// The file.
+        path: PathBuf,
+    },
     /// The file is a link or has a second name.
     #[error("{path:?} is a link or has a second name; delete it and start again")]
     Link {
         /// The file.
         path: PathBuf,
+    },
+    /// The file couldn't be checked, given its access list or replaced.
+    #[error("making sure only administrators can change {path:?} failed: {source}")]
+    Secure {
+        /// The file.
+        path: PathBuf,
+        /// The error.
+        source: DataDirError,
     },
     /// The volume's sector size doesn't divide a block.
     #[error("the volume of {path:?} has {sector}-byte sectors, which don't divide 4096")]
@@ -353,5 +497,183 @@ impl RingFileError {
             path: path.to_owned(),
             source,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::{env, fs, process};
+
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    use blackbox_core::{Block, BlockDevice as _, WriterPresence};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+    use super::{ByteLock, RingFile, RingFileError};
+    use crate::file_access::FileAccess;
+
+    /// A directory of its own for one test under the system's temporary directory.
+    fn scratch(test: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("blackbox-ring-{test}-{}", process::id()));
+        if dir.exists() {
+            fs::remove_dir_all(&dir).expect("an old test directory should be removable");
+        }
+        fs::create_dir(&dir).expect("a test directory");
+        dir
+    }
+
+    #[test]
+    fn a_second_recorder_is_refused_while_the_first_writes() {
+        let dir = scratch("twice");
+        let path = dir.join("ring.bin");
+        let first = RingFile::open_for_recording(&path, 4, FileAccess::AsCreated)
+            .expect("the first recorder opens");
+        assert!(
+            matches!(
+                RingFile::open_for_recording(&path, 4, FileAccess::AsCreated),
+                Err(RingFileError::AlreadyRecording { .. })
+            ),
+            "the second is refused"
+        );
+        drop(first);
+        RingFile::open_for_recording(&path, 4, FileAccess::AsCreated)
+            .expect("free again once the first closes");
+        fs::remove_dir_all(&dir).expect("the test directory should be removable");
+    }
+
+    /// Creates a ring of four blocks at `path` and closes it.
+    fn create(path: &Path) {
+        drop(RingFile::open_for_recording(path, 4, FileAccess::AsCreated).expect("a new ring"));
+    }
+
+    #[test]
+    fn a_reader_holding_the_ring_does_not_stop_a_recorder_and_sees_it_writing() {
+        let dir = scratch("reader");
+        let path = dir.join("ring.bin");
+        create(&path);
+        let mut reader = RingFile::open_for_reading(&path).expect("a reader opens it");
+        assert_eq!(
+            RingFile::writer_presence(&path).expect("readable"),
+            WriterPresence::Idle,
+            "no recorder yet"
+        );
+        let recorder = RingFile::open_for_recording(&path, 4, FileAccess::AsCreated)
+            .expect("the reader shares the ring with writers");
+        assert_eq!(
+            RingFile::writer_presence(&path).expect("readable"),
+            WriterPresence::Writing,
+            "status sees the recorder"
+        );
+        let mut block = [Block::ZERO];
+        reader.read(0, &mut block).expect("the reader still reads");
+        assert!(
+            matches!(
+                RingFile::open_for_recording(&path, 4, FileAccess::AsCreated),
+                Err(RingFileError::AlreadyRecording { .. })
+            ),
+            "a second recorder is still refused"
+        );
+        drop(recorder);
+        assert_eq!(
+            RingFile::writer_presence(&path).expect("readable"),
+            WriterPresence::Idle,
+            "the lock goes with the recorder"
+        );
+        drop(reader);
+        fs::remove_dir_all(&dir).expect("the test directory should be removable");
+    }
+
+    #[test]
+    fn a_program_that_denies_writers_is_named_and_not_taken_for_a_recorder() {
+        let dir = scratch("denier");
+        let path = dir.join("ring.bin");
+        create(&path);
+        let denier = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)
+            .expect("Users may read the ring");
+        assert_eq!(
+            RingFile::writer_presence(&path).expect("status still opens it"),
+            WriterPresence::Idle,
+            "a reader is not a recorder"
+        );
+        let error = RingFile::open_for_recording(&path, 4, FileAccess::AsCreated)
+            .expect_err("no writer can open a file whose reader denies writers");
+        assert!(
+            matches!(error, RingFileError::HeldOpen { .. }),
+            "named as another program: {error}"
+        );
+        drop(denier);
+        RingFile::open_for_recording(&path, 4, FileAccess::AsCreated).expect("free once it closes");
+        fs::remove_dir_all(&dir).expect("the test directory should be removable");
+    }
+
+    #[test]
+    fn a_shared_lock_held_past_the_retries_stops_a_recorder_and_then_lets_it_start() {
+        let dir = scratch("locked");
+        let path = dir.join("ring.bin");
+        create(&path);
+        let holder = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&path)
+            .expect("Users may read the ring");
+        assert!(
+            super::lock_writer_byte(&holder, ByteLock::Shared).expect("lockable"),
+            "a reader may take the shared lock"
+        );
+        let error = RingFile::open_for_recording(&path, 4, FileAccess::AsCreated)
+            .expect_err("the recorder can't take its lock");
+        assert!(
+            matches!(error, RingFileError::HeldOpen { .. }),
+            "named as another program: {error}"
+        );
+        super::unlock_writer_byte(&holder).expect("unlockable");
+        RingFile::open_for_recording(&path, 4, FileAccess::AsCreated)
+            .expect("the recorder starts once the lock is let go");
+        drop(holder);
+        fs::remove_dir_all(&dir).expect("the test directory should be removable");
+    }
+
+    #[test]
+    fn a_ring_with_a_second_name_is_refused() {
+        let dir = scratch("linked");
+        let elsewhere = dir.join("elsewhere.bin");
+        fs::write(&elsewhere, [0_u8; 4096]).expect("a file to link to");
+        let path = dir.join("ring.bin");
+        fs::hard_link(&elsewhere, &path).expect("a second name for it");
+        assert!(
+            matches!(
+                RingFile::open_for_recording(&path, 4, FileAccess::AsCreated),
+                Err(RingFileError::Link { .. })
+            ),
+            "a hard link could point the writes at another file"
+        );
+        fs::remove_dir_all(&dir).expect("the test directory should be removable");
+    }
+
+    #[test]
+    fn a_ring_of_part_of_a_block_is_refused() {
+        let dir = scratch("odd");
+        let path = dir.join("ring.bin");
+        fs::write(&path, [0_u8; 4097]).expect("a file of a block and a byte");
+        assert!(
+            matches!(
+                RingFile::open_for_recording(&path, 4, FileAccess::AsCreated),
+                Err(RingFileError::OddSize { bytes: 4097, .. })
+            ),
+            "for recording"
+        );
+        assert!(
+            matches!(
+                RingFile::open_for_reading(&path),
+                Err(RingFileError::OddSize { bytes: 4097, .. })
+            ),
+            "for reading"
+        );
+        fs::remove_dir_all(&dir).expect("the test directory should be removable");
     }
 }

@@ -18,11 +18,11 @@ pub struct StopEvent {
     event: OwnedHandle,
 }
 
-/// A periodic high-resolution waitable timer paired with a [`StopEvent`].
+/// A periodic high-resolution waitable timer paired with a handle to a [`StopEvent`].
 #[derive(Debug)]
-pub struct PeriodicTimer<'stop> {
+pub struct PeriodicTimer {
     timer: OwnedHandle,
-    stop: &'stop StopEvent,
+    stop: StopEvent,
 }
 
 impl StopEvent {
@@ -85,12 +85,12 @@ impl StopEvent {
     ///
     /// # Errors
     ///
-    /// Returns the error of creating or setting the timer.
+    /// Returns the error of creating or setting the timer, or of duplicating the event.
     #[expect(
         unsafe_code,
         reason = "the waitable timer is created and set by Win32 calls"
     )]
-    pub fn ticker(&self, period: Duration) -> Result<PeriodicTimer<'_>, WinError> {
+    pub fn ticker(&self, period: Duration) -> Result<PeriodicTimer, WinError> {
         // SAFETY: Null security attributes and a null name are allowed.
         let mut timer = unsafe {
             CreateWaitableTimerExW(
@@ -129,7 +129,10 @@ impl StopEvent {
         if set == 0 {
             return Err(WinError::last("SetWaitableTimer"));
         }
-        Ok(PeriodicTimer { timer, stop: self })
+        Ok(PeriodicTimer {
+            timer,
+            stop: self.try_clone()?,
+        })
     }
 
     /// The event handle, given up by this value.
@@ -142,12 +145,11 @@ impl StopEvent {
     }
 }
 
-impl Ticker for PeriodicTimer<'_> {
+impl Ticker for PeriodicTimer {
     #[expect(unsafe_code, reason = "WaitForMultipleObjects is a Win32 call")]
     fn wait(&mut self) -> Tick {
         let handles = [self.stop.raw(), self.timer.as_raw_handle()];
-        // SAFETY: Both handles stay valid for the call: the stop event outlives the timer by
-        // its borrow, and the timer is owned by `self`.
+        // SAFETY: Both handles stay valid for the call, since `self` owns both.
         let result = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
         if result == WAIT_OBJECT_0 + 1 {
             Tick::Due

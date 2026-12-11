@@ -4,14 +4,18 @@ use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use blackbox_core::STOP_DEADLINE;
 use windows_service::service::{
     ServiceAccess, ServiceAction, ServiceActionType, ServiceControl, ServiceControlAccept,
     ServiceErrorControl, ServiceExitCode, ServiceFailureActions, ServiceFailureResetPeriod,
     ServiceInfo, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
 };
-use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
+use windows_service::service_control_handler::{
+    self, ServiceControlHandlerResult, ServiceStatusHandle,
+};
 use windows_service::service_dispatcher;
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+use windows_sys::Win32::Foundation::ERROR_SERVICE_DOES_NOT_EXIST;
 
 use crate::service_exit::ServiceExit;
 use crate::stop_event::StopEvent;
@@ -32,6 +36,14 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 type ServiceBody = fn(&StopEvent) -> ServiceExit;
 
 static SERVICE_BODY: OnceLock<ServiceBody> = OnceLock::new();
+
+/// The handle the stop request reports the service stopping through, set once the control
+/// handler is registered.
+static STATUS: OnceLock<ServiceStatusHandle> = OnceLock::new();
+
+/// How long the service control manager is told a stop may take: the wait for the source
+/// workers plus time for the final commit and the clean-shutdown marker.
+const STOP_WAIT_HINT: Duration = STOP_DEADLINE.saturating_add(Duration::from_secs(3));
 
 /// Connects to the service control manager and runs `body` as the service until it is
 /// stopped. Returns once the service has stopped.
@@ -63,6 +75,18 @@ fn serve() -> Result<(), windows_service::Error> {
         .map_err(|error| windows_service::Error::Winapi(error.into_io()))?;
     let status = service_control_handler::register(SERVICE_NAME, move |control| match control {
         ServiceControl::Stop | ServiceControl::Preshutdown | ServiceControl::Shutdown => {
+            if let Some(status) = STATUS.get() {
+                let mut pending = state(
+                    ServiceState::StopPending,
+                    ServiceControlAccept::empty(),
+                    ServiceExitCode::Win32(0),
+                );
+                pending.checkpoint = 1;
+                pending.wait_hint = STOP_WAIT_HINT;
+                if let Err(error) = status.set_service_status(pending) {
+                    tracing::error!(%error, "the service couldn't report that it is stopping");
+                }
+            }
             if let Err(error) = handler_stop.signal() {
                 tracing::error!(%error, "the stop request couldn't be passed on");
             }
@@ -84,6 +108,9 @@ fn serve() -> Result<(), windows_service::Error> {
         | ServiceControl::UserEvent(_)
         | _ => ServiceControlHandlerResult::NotImplemented,
     })?;
+    if STATUS.set(status).is_err() {
+        tracing::warn!("the service registered its control handler twice");
+    }
     status.set_service_status(state(
         ServiceState::Running,
         ServiceControlAccept::STOP | ServiceControlAccept::PRESHUTDOWN,
@@ -120,7 +147,8 @@ fn state(
 }
 
 /// Registers `executable` as an automatic service running `executable service` as
-/// `LocalSystem`, restarted after a failure, and starts it. Needs an elevated process.
+/// `LocalSystem`, restarted 5 s after a failure, a crash or an exit that reports an error alike,
+/// and starts it. Needs an elevated process.
 ///
 /// # Errors
 ///
@@ -158,21 +186,32 @@ pub fn install_service(executable: &Path) -> Result<(), windows_service::Error> 
         command: None,
         actions: Some(vec![restart.clone(), restart.clone(), restart]),
     })?;
+    service.set_failure_actions_on_non_crash_failures(true)?;
     service.start::<&str>(&[])
 }
 
-/// Stops the service if it runs and removes it. Needs an elevated process.
+/// Stops the service if it runs and removes it, and returns whether there was one to remove.
+/// Needs an elevated process.
 ///
 /// # Errors
 ///
-/// Returns the service control manager's error, such as access denied when not elevated or
-/// the service not existing.
-pub fn uninstall_service() -> Result<(), windows_service::Error> {
+/// Returns the service control manager's error, such as access denied when not elevated.
+pub fn uninstall_service() -> Result<bool, windows_service::Error> {
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
-    let service = manager.open_service(
+    let service = match manager.open_service(
         SERVICE_NAME,
         ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE,
-    )?;
+    ) {
+        Ok(service) => service,
+        Err(error) => {
+            if let windows_service::Error::Winapi(io_error) = &error
+                && io_error.raw_os_error() == i32::try_from(ERROR_SERVICE_DOES_NOT_EXIST).ok()
+            {
+                return Ok(false);
+            }
+            return Err(error);
+        }
+    };
     if service.query_status()?.current_state != ServiceState::Stopped {
         service.stop()?;
         let deadline = Instant::now() + STOP_TIMEOUT;
@@ -182,5 +221,6 @@ pub fn uninstall_service() -> Result<(), windows_service::Error> {
             thread::sleep(Duration::from_millis(200));
         }
     }
-    service.delete()
+    service.delete()?;
+    Ok(true)
 }

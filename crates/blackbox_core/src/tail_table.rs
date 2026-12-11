@@ -4,6 +4,7 @@ use std::fmt::{self, Display, Formatter};
 use crate::channel::{ChannelId, Prominence};
 use crate::ring::Catalog;
 use crate::sample::{SampleFrame, SampleReading};
+use crate::time_zone::TimeZone;
 use crate::unit::Unit;
 use crate::utc_micros::UtcOffset;
 
@@ -21,8 +22,6 @@ pub struct TailOptions {
     pub columns: TailColumns,
     /// Whether each value shows its age.
     pub ages: AgeDisplay,
-    /// The clock the times are shown on.
-    pub offset: UtcOffsetChoice,
 }
 
 /// The channels a [`TailTable`] shows.
@@ -47,16 +46,6 @@ pub enum AgeDisplay {
     Show,
 }
 
-/// The offset from UTC times are shown at, UTC unless set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UtcOffsetChoice(pub UtcOffset);
-
-impl Default for UtcOffsetChoice {
-    fn default() -> Self {
-        Self(UtcOffset::UTC)
-    }
-}
-
 /// One column: its heading, its unit and the channel it shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Column {
@@ -72,19 +61,34 @@ struct ChannelColumn {
 }
 
 impl TailTable {
-    /// The table of `frames`, naming channels from `catalog` when there is one.
+    /// The table of `frames`, naming channels from `catalog` when there is one, with times on
+    /// the clock of `zone`. The time column's heading gives the first frame's offset from UTC,
+    /// and a frame on another offset, after a daylight saving change, gives its own.
     #[must_use]
-    pub fn new(frames: &[SampleFrame], catalog: Option<&Catalog>, options: &TailOptions) -> Self {
+    pub fn new(
+        frames: &[SampleFrame],
+        catalog: Option<&Catalog>,
+        options: &TailOptions,
+        zone: &dyn TimeZone,
+    ) -> Self {
+        let heading_offset = frames
+            .first()
+            .map_or(UtcOffset::UTC, |frame| zone.offset_at(frame.sample.utc));
         let mut columns = vec![Column {
             key: "time".to_owned(),
-            unit: options.offset.0.to_string(),
+            unit: heading_offset.to_string(),
             channel: None,
         }];
         columns.extend(channel_columns(frames, catalog, &options.columns));
         let mut rows = Vec::with_capacity(frames.len());
         for frame in frames {
             let mut row = Vec::with_capacity(columns.len());
-            row.push(frame.sample.utc.local(options.offset.0).time_of_day());
+            let time = frame.sample.utc.local_in(zone);
+            row.push(if time.offset() == heading_offset {
+                time.time_of_day()
+            } else {
+                format!("{} {}", time.time_of_day(), time.offset())
+            });
             for column in &columns[1..] {
                 let reading = column.channel.and_then(|channel| {
                     frame
@@ -237,11 +241,12 @@ fn flags(value: f64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{AgeDisplay, TailColumns, TailOptions, TailTable, UtcOffsetChoice};
+    use super::{AgeDisplay, TailColumns, TailOptions, TailTable};
     use crate::channel::{Channel, ChannelId, Prominence};
     use crate::mono_nanos::MonoNanos;
     use crate::ring::Catalog;
     use crate::sample::{Sample, SampleFrame, SampleReading};
+    use crate::time_zone::TimeZone;
     use crate::unit::Unit;
     use crate::utc_micros::{UtcMicros, UtcOffset};
 
@@ -292,6 +297,7 @@ mod tests {
             &[frame(1, 65.25), frame(2, 7.0)],
             Some(&catalog()),
             &TailOptions::default(),
+            &UtcOffset::UTC,
         );
         assert_eq!(
             table.to_string(),
@@ -308,9 +314,13 @@ mod tests {
         let options = TailOptions {
             columns: TailColumns::All,
             ages: AgeDisplay::Show,
-            offset: UtcOffsetChoice(UtcOffset::from_minutes(60)),
         };
-        let table = TailTable::new(&[frame(1, 10.0)], Some(&catalog()), &options);
+        let table = TailTable::new(
+            &[frame(1, 10.0)],
+            Some(&catalog()),
+            &options,
+            &UtcOffset::from_minutes(60),
+        );
         assert_eq!(
             table.to_string(),
             "time            cpu.power  gpu.reasons   #000000ab\n\
@@ -326,7 +336,12 @@ mod tests {
             columns: TailColumns::Matching(vec!["reasons".to_owned()]),
             ..TailOptions::default()
         };
-        let table = TailTable::new(&[frame(1, 10.0)], Some(&catalog()), &options);
+        let table = TailTable::new(
+            &[frame(1, 10.0)],
+            Some(&catalog()),
+            &options,
+            &UtcOffset::UTC,
+        );
         assert!(
             table.to_string().starts_with("time          gpu.reasons\n"),
             "{table}"
@@ -337,13 +352,54 @@ mod tests {
     fn a_missing_value_shows_a_dash() {
         let mut frame = frame(1, 10.0);
         frame.sample.readings.clear();
-        let table = TailTable::new(&[frame], Some(&catalog()), &TailOptions::default());
+        let table = TailTable::new(
+            &[frame],
+            Some(&catalog()),
+            &TailOptions::default(),
+            &UtcOffset::UTC,
+        );
         assert!(table.to_string().ends_with("  -\n"), "{table}");
     }
 
     #[test]
     fn no_frames_make_an_empty_table() {
-        let table = TailTable::new(&[], Some(&catalog()), &TailOptions::default());
+        let table = TailTable::new(
+            &[],
+            Some(&catalog()),
+            &TailOptions::default(),
+            &UtcOffset::UTC,
+        );
         assert!(table.is_empty(), "no rows");
+    }
+
+    /// A made-up zone that moves from UTC-08:00 to UTC-07:00 at `change`, as local time does at
+    /// a daylight saving change.
+    #[derive(Debug)]
+    struct Changing {
+        change: UtcMicros,
+    }
+
+    impl TimeZone for Changing {
+        fn offset_at(&self, at: UtcMicros) -> UtcOffset {
+            UtcOffset::from_minutes(if at < self.change { -480 } else { -420 })
+        }
+    }
+
+    #[test]
+    fn a_frame_after_a_daylight_saving_change_shows_its_own_offset() {
+        let zone = Changing {
+            change: UtcMicros::from_micros(1_893_456_000_250_000),
+        };
+        let frames = [frame(1, 1.0), frame(2, 2.0), frame(3, 3.0)];
+        let table = TailTable::new(&frames, Some(&catalog()), &TailOptions::default(), &zone);
+        let text = table.to_string();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[1].starts_with("UTC-08:00 "), "{text}");
+        assert!(lines[2].starts_with("16:00:00.100 "), "{text}");
+        assert!(lines[3].starts_with("16:00:00.200 "), "{text}");
+        assert!(
+            lines[4].starts_with("17:00:00.300 UTC-07:00"),
+            "the hour moves forward and says so: {text}"
+        );
     }
 }
