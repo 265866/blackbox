@@ -84,8 +84,41 @@ the process. The service reports the stop as pending with a 5-second wait hint m
 | `pdh` | 100 ms | CPU package, core, graphics and DRAM power from the Energy Meter (RAPL); CPU frequency, utility, limit flags, DPC and interrupt time; per-processor frequency; disk latency and queue; memory commit, commit limit and available memory | English counter names, so any display language works: each wildcard counter is added in English, and its localized path expanded once when the source opens. Collecting these is most of the recorder's CPU time. |
 | `nvml` | 100 ms | Per NVIDIA GPU: temperature, power, graphics, SM and memory clocks, utilization, performance state, clock-event reasons | `nvml.dll` loaded from System32 only |
 | `nvml-slow` | 1 s | Fan speed, PCIe link generation and width | These calls cost about 0.5 ms each |
+| `adl` | 100 ms or 1 s | Per AMD GPU: edge, hotspot and memory temperatures, power, graphics and memory clocks, graphics and memory activity, fan duty and speed, video memory in use | `atiadlxx.dll` loaded from System32 only; `ADL2_New_QueryPMLogData_Get` and `ADL2_Adapter_DedicatedVRAMUsage_Get`. Unverified on AMD hardware |
+| `igcl` | 100 ms or 1 s | Per Intel GPU: GPU and memory temperatures, power, graphics and memory clocks, utilization, fan, and on a discrete card video memory in use | `ControlLib.dll` loaded from System32 only; `ctlPowerTelemetryGet` and `ctlMemoryGetState`. Unverified on Intel hardware |
 | `d3dkmt` | 100 ms | Per adapter: temperature, power as a share of its limit, fan speed, memory clock | Vendor-neutral; the summary GPU temperature when NVML is absent |
 | `nvme` | 10 s | Per NVMe drive: composite and sensor temperatures, spare, wear, unsafe shutdowns, media errors | Health log page 02h through `IOCTL_STORAGE_QUERY_PROPERTY`, with no access rights |
+
+#### AMD and Intel GPUs
+
+`adl` and `igcl` follow `nvml`: each loads its vendor's library from System32 at run time, never
+from the search path and never bundled, since the libraries come with the graphics driver and
+aren't ours to ship. No library means no driver, and the source is absent, not failed. Each GPU
+gets a key of its vendor and its place in PCI bus order, `amdgpu0` or `intelgpu0`, so it keeps
+its channels across boots and never shares a key with an NVIDIA `gpu0`. ADL lists a logical
+adapter per display output, so its entries are merged by PCI location first. Channels that mean
+the same as NVML's carry NVML's names and units.
+
+Neither vendor documents what a read costs, and no AMD or Intel GPU was at hand to measure, so
+each source times five reads when it opens. It is read every 100 ms if the median read takes
+1 ms or less, and every second otherwise, which keeps one slow driver inside the fast sources'
+budget; `blackbox status` shows the cost it measured.
+
+Each value is checked before it is used. ADL marks every sensor as supported or not, and a
+sensor that isn't is no value, not zero. Where a GPU reports two sensors for one metric, the edge
+temperature wins over the graphics block's and the board's power over the chip's. IGCL tags each
+item with its unit and data type; an item in another unit than the channel's, or of a type the
+code doesn't know, is no value. IGCL gives energy and busy time as counters, so power and
+utilization are the change between two reads divided by the change in IGCL's own timestamp. The
+driver refreshes its telemetry at most every 50 ms and returns the same read in between, which
+leaves the previous read in place rather than giving a zero; a counter that goes backwards starts
+over. Each C structure has its size and the offsets of the members read checked at compile time
+against the published header.
+
+The readings are unverified on real hardware: the machine this was built on has only an NVIDIA
+GPU, and Windows lists no Intel display device there, so the processor's integrated GPU is
+off. What is verified there is that both sources report absent with the reason and change
+nothing else.
 
 ### The ring
 
@@ -339,6 +372,17 @@ swapped in between the checks and SQLite's open. Readers open it read-only.
 The recorder runs as SYSTEM all the time, so it should be small, have no garbage-collection
 pauses, and keep its unsafe code where review can find it. `blackbox_win` holds every FFI call;
 the logic in `blackbox_core` is safe and tested without Windows.
+
+### ADL for AMD GPUs, not ADLX
+
+AMD's newer ADLX library exposes its C interface as COM-style objects: a system object, GPU
+lists and metrics services, each reached through a table of function pointers whose order the
+binding must copy exactly, where one slot out of place calls the wrong function. ADL's
+`ADL2_New_QueryPMLogData_Get` is one plain C function that fills one fixed 2,052-byte structure
+with every Overdrive 8 sensor, from the same driver, and is what LibreHardwareMonitor reads on
+current Radeon cards. It covers the Radeon VII, the RX 5000 series and later. On an older card
+it gives nothing, the source records only the memory in use, and `d3dkmt` still records the
+temperature.
 
 ### `windows-sys` for the bindings
 
