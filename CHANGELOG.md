@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/265866/blackbox/compare/v0.2.0...v0.3.0) - 2026-12-12
+
+### Added
+
+- *(installer)* [Windows setup](https://github.com/265866/blackbox/pull/24) installs
+  `blackbox.exe` in `%ProgramFiles%\blackbox\bin` and adds that folder to the system PATH.
+  Leave **Install and start the background recorder** checked to record at startup, or clear it
+  for the CLI alone. Open a new terminal and run `blackbox --version` to check the installation.
+  Uninstalling from Windows Settings keeps your recordings. The portable ZIP remains available.
+
 ## [0.2.0](https://github.com/265866/blackbox/compare/v0.1.0...v0.2.0) - 2026-12-11
 
 ### Added
