@@ -33,7 +33,8 @@ end;
 
 function MatchesBinDir(Entry: String; const BinDir: String): Boolean;
 begin
-  Entry := RemoveBackslashUnlessRoot(Trim(RemoveQuotes(Trim(Entry))));
+  // PowerShell does not search a quoted PATH entry. Leave it in place and add a usable one.
+  Entry := RemoveBackslashUnlessRoot(Entry);
   if CompareText(Copy(Entry, 1, Length(ProgramFilesVariable)), ProgramFilesVariable) = 0 then
     Entry := ExpandConstant('{commonpf64}') + Copy(Entry, Length(ProgramFilesVariable) + 1, MaxInt);
   Result := CompareText(Entry, BinDir) = 0;

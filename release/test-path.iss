@@ -65,10 +65,14 @@ begin
   RoundTrip('C:\A', 'C:\A;' + Bin);
   RoundTrip(Bin + '-extra', Bin + '-extra;' + Bin);
   RoundTrip(Bin + ';' + Bin, Bin + ';' + Bin);
+  Raw := 'c:\PROGRAM FILES\blackbox\BIN\';
+  RoundTrip(Raw, Raw);
+  Raw := '"' + Bin + '"';
+  RoundTrip(Raw, Raw + ';' + Bin);
   Raw := 'C:\A;  "c:\PROGRAM FILES\blackbox\BIN\" ;C:\B';
-  RoundTrip(Raw, Raw);
+  RoundTrip(Raw, Raw + ';' + Bin);
   Raw := '  "%proGRAMfiLes%\BLACKBOX\bin/" ;';
-  RoundTrip(Raw, Raw);
+  RoundTrip(Raw, Raw + Bin);
   Raw := '%SystemRoot%\system32;;"C:\A;B"; C:\Keep ';
   RoundTrip(Raw, Raw + ';' + Bin);
 
