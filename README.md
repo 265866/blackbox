@@ -78,18 +78,12 @@ You need Windows 10 or 11 on x86-64, and PowerShell. Releases aren't signed yet,
 SmartScreen may warn when you first run `blackbox.exe`; [Install](docs/install.md) shows how to
 check a download.
 
-1. Install `blackbox.exe` as [Install](docs/install.md) shows, in a directory on your `PATH`
-   that it can stay in.
-2. Open Terminal with **Run as administrator** and start the service:
-
-   ```powershell
-   blackbox install
-   ```
-
-   It creates `%ProgramData%\blackbox`, which holds the ring, the incident database and the
-   service's log, and starts recording. There is nothing to configure.
-
-3. From any prompt, check that it records:
+1. Download the x64 setup EXE from [Releases](https://github.com/265866/blackbox/releases/latest)
+   and [verify the download](docs/verifying-releases.md). A portable ZIP is also available.
+2. Run setup and leave **Install and start the background recorder** checked. Setup asks for
+   administrator access and adds `%ProgramFiles%\blackbox\bin` to the system `PATH`.
+   Clear the checkbox to install just the command line.
+3. Open a new terminal and check that the service is recording.
 
    ```powershell
    blackbox status
@@ -117,8 +111,8 @@ directory of your own and stop with Ctrl+C:
 blackbox --data-dir "$env:LOCALAPPDATA\blackbox" run
 ```
 
-To remove it, run `blackbox uninstall` from an elevated prompt, then delete
-`%ProgramData%\blackbox`.
+Remove blackbox from **Settings > Apps > Installed apps**. Your recordings stay in
+`%ProgramData%\blackbox`. See [Remove](docs/install.md#remove) for the portable version.
 
 ## Documentation
 

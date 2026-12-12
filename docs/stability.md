@@ -22,7 +22,9 @@ Your scripts, links and the commands in [Install](install.md) and
 - The `vX.Y.Z` tag form.
 - The release workflow, `.github/workflows/release.yml`, and the `main` branch it runs on.
 - The repository, `265866/blackbox`.
-- The archive names [Install](install.md) lists, and the `SHA256SUMS` and `attestation.json` files.
+- The file names [Install](install.md) lists, and the `SHA256SUMS` and `attestation.json` files.
 - What `attestation.json` holds: one Sigstore bundle, whose statement names each
-  archive [Install](install.md) lists by its name and SHA-256, so a program that updates itself
+  file [Install](install.md) lists by its name and SHA-256, so a program that updates itself
   can check a download with it.
+- The Windows installer's AppId, by which an install of a newer version finds and replaces the
+  installed one.

@@ -3,8 +3,8 @@
 Read this page to put blackbox on your machine and start its service. It shows how to install a
 release or build from source, how to set up and remove the service, and how to update.
 
-blackbox runs on Windows 10 and 11 on x86-64. It needs no driver. Its service needs an
-administrator to install it. For CPU temperatures, Intel limit reasons, core voltages and
+blackbox runs on Windows 10 and 11 on x86-64. Setup and the Windows service require
+administrator rights. For CPU temperatures, Intel limit reasons, core voltages and
 [direct motherboard readings](usage.md#motherboard-sensors), install the optional PawnIO driver
 as [Use blackbox](usage.md#cpu-registers-through-pawnio) shows.
 
@@ -12,20 +12,33 @@ as [Use blackbox](usage.md#cpu-registers-through-pawnio) shows.
 winget install namazso.PawnIO
 ```
 
-Each [release](https://github.com/265866/blackbox/releases) has one archive per
-platform:
-
-- Windows on x86-64: `blackbox-<version>-x86_64-pc-windows-msvc.zip`
-
 ## Install a release
 
-1. Download the archive for your platform and `SHA256SUMS` from the release.
-2. Check the download as [Verify a release](verifying-releases.md) shows.
-3. Unpack the archive, move `blackbox.exe` to a directory of your choice, such as
-   `%LOCALAPPDATA%\Programs\blackbox`, and add that directory to your `PATH`. `blackbox install`
-   copies it to where the service runs it from, so this copy is only for the commands. The
-   archive's `README.md` opens with a line that links to the repository at the release's tag,
-   where its links and images work.
+1. Download `blackbox-<version>-x64-setup.exe` and `SHA256SUMS` from the
+   [release](https://github.com/265866/blackbox/releases/latest).
+2. [Verify the download](verifying-releases.md). The installer is unsigned, so Windows
+   SmartScreen may display a warning.
+3. Run setup. It puts `blackbox.exe` in `%ProgramFiles%\blackbox\bin` and adds that directory
+   to the system `PATH` for all users.
+4. Leave **Install and start the background recorder** checked to record at startup.
+   Clear it for the command line alone. Setup leaves crash settings and drivers alone.
+5. Open a new terminal and run `blackbox --version`. If you selected the recorder,
+   run `blackbox status` and `blackbox doctor`. If the terminal still uses an old PATH,
+   close all terminal windows and reopen Terminal from Start. Use `where.exe blackbox`
+   to check for an earlier portable copy.
+
+For unattended installation from an administrator terminal, pass
+`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-`. Add `/TASKS="!recorder"` for the
+CLI alone or `/TASKS="recorder"` to select the recorder explicitly. Exit code 10 means the
+CLI was installed but setup could not finish configuring PATH or the recorder. Use
+`/LOG="setup.log"` to capture details.
+
+### Portable ZIP
+
+For a portable copy, download `blackbox-<version>-x86_64-pc-windows-msvc.zip` and
+`SHA256SUMS`. Verify the download and unpack it. Keep `blackbox.exe` in a directory of your
+choice, such as `%LOCALAPPDATA%\Programs\blackbox`. You can add that folder to your own
+`PATH` or run `.\blackbox.exe` from there. The ZIP makes no system changes.
 
 ## Build from source
 
@@ -38,6 +51,8 @@ cargo install --locked --git https://github.com/265866/blackbox blackbox
 ```
 
 ## Start the service
+
+If setup already started the recorder, skip to step 3. These steps also work with the ZIP.
 
 1. Open Terminal with **Run as administrator**.
 2. Run:
@@ -81,6 +96,12 @@ elevated prompt; it doesn't ask Windows to elevate it.
 
 ## Update
 
+Run the new setup EXE. Keep the recorder selected to update the service. Clearing the box
+removes a recorder managed by setup. An existing manual service at the standard path becomes
+managed by setup when you select the recorder. Recordings stay in `%ProgramData%\blackbox`.
+
+For a portable installation with a service, use these steps.
+
 1. From an elevated prompt, run `blackbox uninstall`. The ring and the incident database stay.
 2. Replace your `blackbox.exe` with the new release.
 3. Run `blackbox install` again, which copies the new version for the service.
@@ -92,9 +113,16 @@ older version then refuses it, so going back means moving it away.
 
 ## Remove
 
-1. From an elevated prompt, run `blackbox uninstall`. It stops and removes the service, its
-   event log source and `%ProgramFiles%\blackbox`.
-2. If you ran `blackbox doctor --fix`, run `blackbox doctor --undo` first to put back the dump
-   settings it changed.
-3. Delete `%ProgramData%\blackbox`, which holds the ring, the incident database, the crash archive,
-   the symbol cache and the log, and your `blackbox.exe`.
+If you want to reverse changes made by `blackbox doctor --fix`, run
+`blackbox doctor --undo` as administrator before uninstalling.
+
+For setup installations, remove **blackbox** from **Settings > Apps > Installed apps**
+(**Apps & features** on Windows 10). The uninstaller removes the CLI, its shortcuts, the
+recorder it installed and the PATH entry it added. A pre-existing PATH entry stays.
+
+For a service you installed manually, run `blackbox uninstall` as administrator before removing
+the CLI. This command removes the service copy and event source. Delete your portable copy and
+remove its PATH entry if you added one.
+
+Both methods keep `%ProgramData%\blackbox`. Delete that directory only if you also want to
+discard the recordings, incidents, configuration and archived dumps.

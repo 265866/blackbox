@@ -22,6 +22,7 @@ on:
       - about.toml
       - crates/*/Cargo.toml
       - crates/*/build.rs
+      - release/**
       - rust-toolchain.toml
 
 permissions:
@@ -41,6 +42,8 @@ jobs:
         include:
           - os: windows-2025
             target: x86_64-pc-windows-msvc
+            files: blackbox-{version}-x86_64-pc-windows-msvc.zip blackbox-{version}-x64-setup.exe
+            installer: blackbox-{version}-x64-setup.exe
     defaults:
       run:
         shell: bash
@@ -81,39 +84,109 @@ jobs:
             throw 'blackbox.exe imports VCRUNTIME140.dll, so +crt-static from .cargo/config.toml was not applied.'
           }
 
-      - name: Archive
+      # Inno Setup builds the installer the release answer's installer entry names for this target.
+      # The compiler is the version pinned here, checked against its SHA-256 and installed for this
+      # run alone, so a change to the runner's own copy never changes what ships.
+      - name: Install Inno Setup
+        if: matrix.installer
+        env:
+          URL: https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe
+          SHA256: 8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0
+        run: |
+          setup="$RUNNER_TEMP/innosetup.exe"
+          dir="$RUNNER_TEMP/inno-setup"
+          curl --fail --silent --show-error --location --retry 3 --output "$setup" "$URL"
+          echo "$SHA256  $setup" | sha256sum --check --strict --quiet
+          # Git Bash would rewrite the installer's `/` options as paths.
+          MSYS_NO_PATHCONV=1 "$setup" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CURRENTUSER \
+            /NOICONS /PORTABLE=1 "/DIR=$(cygpath -w "$dir")" "/LOG=$(cygpath -w "$RUNNER_TEMP/inno-setup.log")"
+          "$dir/ISCC.exe" --version
+          echo "ISCC=$(cygpath --mixed "$dir/ISCC.exe")" >> "$GITHUB_ENV"
+
+      # release/package.sh writes this target's release files, the ones the release answer names,
+      # to DIST, and nothing else: every file there is attested and published, under the name the
+      # answer gives, and docs/install.md lists them. docs/maintaining.md says what it gets.
+      # For a target with an installer, the script stages the files to install in STAGING instead,
+      # and the step builds the installer from release/installer.iss into DIST itself.
+      - name: Package
         id: archive
         env:
           TARGET: ${{ matrix.target }}
+          FILES: ${{ matrix.files }}
+          INSTALLER: ${{ matrix.installer }}
           NAME: blackbox
           PACKAGE: blackbox
         run: |
           version=$(cargo metadata --locked --no-deps --format-version 1 \
             | jq -r --arg name "$PACKAGE" '.packages[] | select(.name == $name) | .version')
-          stem="$NAME-$version-$TARGET"
-          mkdir -p "dist/$stem"
-          cp LICENSE-MIT LICENSE-APACHE target/THIRD-PARTY-LICENSES.html "dist/$stem/"
-          # The README's relative links and images lead nowhere in the archive, so its copy opens
-          # with a line that says where they work and a blank line, then holds the README's bytes as
-          # they are, without a leading byte order mark, which would land before the line.
-          note="> This file's links and images are relative to $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/v$version."
-          {
-            printf '%s\n\n' "$note"
-            if [ "$(head -c 3 README.md | od -An -tx1 | tr -d ' \n')" = efbbbf ]; then
-              tail -c +4 README.md
-            else
-              cat README.md
-            fi
-          } > "dist/$stem/README.md"
-          if [ "$RUNNER_OS" = Windows ]; then
-            cp "target/$TARGET/release/$NAME.exe" "dist/$stem/"
-            (cd dist && 7z a -tzip "$stem.zip" "$stem" > /dev/null)
-          else
-            cp "target/$TARGET/release/$NAME" "dist/$stem/"
-            tar -C dist -czf "dist/$stem.tar.gz" "$stem"
+          binary="target/$TARGET/release/$NAME"
+          if [ "$RUNNER_OS" = Windows ]; then binary="$binary.exe"; fi
+          export VERSION="$version" BINARY="$binary" NOTICES=target/THIRD-PARTY-LICENSES.html
+          export DIST="$PWD/target/release-files"
+          if [ -z "$FILES" ]; then
+            echo "::error::The release answer in .copier-answers.yml names no files for $TARGET; add them as docs/maintaining.md says."
+            exit 1
           fi
-          rm -r "dist/$stem"
-          echo "artifact=$stem" >> "$GITHUB_OUTPUT"
+          rm -rf "$DIST" dist
+          mkdir -p "$DIST"
+          if [ -n "$INSTALLER" ]; then
+            export STAGING="$RUNNER_TEMP/staging"
+            rm -rf "$STAGING"
+            mkdir -p "$STAGING"
+          fi
+          bash -eo pipefail release/package.sh
+          if [ -e dist ]; then
+            echo "::error::release/package.sh wrote dist/, which the release publishes whole; write only to \$DIST."
+            exit 1
+          fi
+          if [ -n "$INSTALLER" ]; then
+            installer=${INSTALLER//\{version\}/$version}
+            if [ -e "$DIST/$installer" ]; then
+              echo "::error::release/package.sh wrote $installer, which the release builds from release/installer.iss; stage the files it installs in \$STAGING."
+              exit 1
+            fi
+            if [ ! -f "$STAGING/$NAME.exe" ]; then
+              echo "::error::release/package.sh staged no $NAME.exe in \$STAGING, which the installer's shortcuts start."
+              exit 1
+            fi
+            # Git Bash would rewrite ISCC's `/` options as paths, so Windows paths go in as defines.
+            MSYS_NO_PATHCONV=1 "$ISCC" /Qp "/DTarget=$TARGET" "/DAppVersion=$version" \
+              "/DStaging=$(cygpath -w "$STAGING")" "/O$(cygpath -w "$DIST")" "$(cygpath -w release/installer.iss)"
+            # Signing: the installer ships unsigned. Signing it would need a trellis change here,
+            # passing the sign tool to ISCC with /S, before the checks below and the attestation,
+            # with SignTool in release/installer-custom.iss.
+          fi
+          expected=$(for file in $FILES; do echo "${file//\{version\}/$version}"; done | sort)
+          written=$(cd "$DIST" && find . -mindepth 1 -maxdepth 1 | sed 's|^\./||' | sort)
+          if [ "$written" != "$expected" ]; then
+            echo "::error::release/package.sh must write exactly the files the release answer names for $TARGET to \$DIST: $(tr '\n' ' ' <<< "$expected"). It wrote: $(tr '\n' ' ' <<< "$written")."
+            exit 1
+          fi
+          for file in $expected; do
+            if [ ! -f "$DIST/$file" ] || [ -L "$DIST/$file" ] || [ ! -s "$DIST/$file" ]; then
+              echo "::error::release/package.sh wrote $file as something other than a regular file with contents."
+              exit 1
+            fi
+          done
+          mkdir -p dist
+          mv "$DIST"/* dist/
+          echo "artifact=$NAME-$version-$TARGET" >> "$GITHUB_OUTPUT"
+
+      - name: Test installation, upgrade and removal
+        if: matrix.installer
+        shell: pwsh
+        run: |
+          & $env:ISCC /Q "/O$env:RUNNER_TEMP" release/test-path.iss
+          if ($LASTEXITCODE) { throw 'Could not compile the PATH tests.' }
+          $log = Join-Path $env:RUNNER_TEMP 'path-tests.log'
+          $test = Start-Process -FilePath "$env:RUNNER_TEMP\path-tests.exe" -WindowStyle Hidden -PassThru -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG=`"$log`""
+          if (!$test.WaitForExit(60000) -or $test.ExitCode -ne 0 -or
+              !(Select-String -LiteralPath $log -SimpleMatch 'PASS blackbox PATH tests' -Quiet)) {
+            throw 'The PATH tests failed.'
+          }
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object name -eq blackbox | Select-Object -ExpandProperty version
+          ./release/test-installer.ps1 -Installer "dist/blackbox-$version-x64-setup.exe" -Version $version
 
       # A week is long enough to re-run a failed publish job, and keeps the archives from filling a
       # private repository's storage.

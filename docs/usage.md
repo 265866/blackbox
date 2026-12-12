@@ -20,6 +20,8 @@ terminal view. `decode --json` always writes plain JSON.
 
 ## Record in the background
 
+If you left the recorder checked in [setup](install.md#install-a-release), start at step 3.
+
 1. Open Terminal with **Run as administrator**.
 2. Register the service and start it:
 
