@@ -19,6 +19,9 @@ need admin rights on the repository or the release token, so `just ci` leaves th
 | `crates/blackbox` | The program: `main.rs` starts it and wires the parts together. No logic that a test would want to call. `blackbox --version` prints the version line and exits 0. `tests/command_line.rs` runs the built binary and checks it. |
 | `crates/blackbox_core` | The logic. A crate of its own keeps the binary's command-line and runtime dependencies out of it, lets `just docs` check the doc comments of both crates, and gives `internal_dependencies` its first edge: the binary depends on the logic, never the reverse. It makes no Windows calls, so its tests run against stand-ins it defines: the ring format, writer and recovery over an in-memory block device, the sampling schedule, and the reports. |
 | `crates/blackbox_win` | Every Win32 and FFI call, and the only crate `dylint.toml` allows unsafe code in: the sensor sources (PDH, D3DKMT, NVML loaded at run time, the NVMe health log), the unbuffered write-through ring file, the timers, Ctrl+C, elevation and the service dispatcher. It implements the traits `blackbox_core` defines and holds no decisions of its own. Each unsafe item carries an `expect` of `unsafe_code` with its reason, and each block a `SAFETY:` comment. |
+| `release/package.sh` | Writes each target's release files, the ones `release` in `.copier-answers.yml` names; for a target with an installer, it stages the files the installer installs in `STAGING` and writes only the target's other files, and the release build writes the installer. [docs/maintaining.md](docs/maintaining.md#extend-what-trellis-generates) says what it gets. It is a rule, like the workflows. |
+| `release/installer.iss` | The Windows installer's Inno Setup script, which trellis writes from `installer` in `.copier-answers.yml` and rewrites on every update, so never edit it. It is a rule. |
+| `release/installer-custom.iss` | The project's own part of the installer, which `release/installer.iss` includes and an update never touches: `[Code]`, `[InstallDelete]`, the icon, extra `[Run]` entries and the `#define`s that change `CloseApplications` and `SetupMutex`. It is a rule. |
 
 A build with `#![windows_subsystem = "windows"]`, as a Windows GUI app has, gets no console, so on
 Windows its `--version` prints only into a pipe or a file, such as
@@ -92,7 +95,7 @@ branch stacked on another pull request, pass the branch it targets, such as
 | `just test-slow` | The slow tests, those in a module named `slow`, with no time limit. `just ci` leaves them out; the Slow tests workflow runs CI with them every Monday, and when you start it by hand. |
 | `just docs` | The docs, private items included, warnings as errors. |
 | `just build-release` | The release build. |
-| `just notices` | The license notices a release ships, in `target/THIRD-PARTY-LICENSES.html`. It fails on a license `about.toml` doesn't accept. |
+| `just notices` | The license notices `release/package.sh` gets, in `target/THIRD-PARTY-LICENSES.html`. It fails on a license `about.toml` doesn't accept. |
 | `just rule-changes [base]` | Rules and code change in separate pull requests. |
 
 Before you commit, run `just ci` and fix what fails. Never weaken a check to get it passing: no

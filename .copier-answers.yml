@@ -16,7 +16,16 @@ other_interfaces:
 platforms:
 - windows
 project_name: blackbox
-release: {}
+release:
+    checksums: SHA256SUMS
+    files:
+        x86_64-pc-windows-msvc:
+        - blackbox-{version}-x86_64-pc-windows-msvc.zip
+        - blackbox-{version}-x64-setup.exe
+    installer:
+        x86_64-pc-windows-msvc:
+            app_id: 41971e80-bf5d-4f65-9603-994cdd0e03bd
+            file: blackbox-{version}-x64-setup.exe
 topics:
 - rust
 - windows

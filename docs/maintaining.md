@@ -294,6 +294,7 @@ An update leaves them alone.
   | `BINARY` | The program the release built, relative to the root. |
   | `NOTICES` | The license notices, `target/THIRD-PARTY-LICENSES.html`, which the build can read too. |
   | `DIST` | The empty directory, an absolute path, to write the files to. |
+  | `STAGING` | For a target with an installer, the empty directory, an absolute path, to stage the files it installs in; unset for any other target. |
 
   The build fails unless `DIST` then holds exactly the names `files` lists for the target, each a
   file with contents, and fails for a target `files` doesn't list, so give a new platform's files
@@ -318,7 +319,13 @@ An update leaves them alone.
   ```
 
   The answer replaces the whole mapping, so repeat every key you keep.
-- **Windows installer.** The `release` answer's `installer` key gives a Windows target an installer,
+- **Windows installer.** Blackbox uses an administrator install under
+  `%ProgramFiles%\blackbox\bin` with an optional recorder. Keep the AppId in
+  `.copier-answers.yml` unchanged. The build runs `release/test-path.iss` against isolated
+  registry keys and `release/test-installer.ps1` on a fresh hosted Windows runner.
+  When updating the template, keep the installer test step before artifact upload.
+
+  The `release` answer's `installer` key gives a Windows target an installer,
   which the release builds with Inno Setup and publishes as one of its files. By default it installs
   for the current user alone, under `%LOCALAPPDATA%\Programs`, without administrator rights, with
   one Start menu entry, an optional desktop entry and an entry in Windows' installed apps, and it
