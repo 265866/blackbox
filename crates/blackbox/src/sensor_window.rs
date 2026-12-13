@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::error::Error;
-use std::io;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ use blackbox_win::RingFile;
 
 use crate::data_location::{DataLocation, DataUse};
 use crate::status_view::{self, StatusView};
+use crate::terminal::{Terminal, Tone};
 
 /// A column per channel, with a gap wherever the source missed a sample.
 pub(crate) struct SensorWindow {
@@ -111,34 +112,140 @@ pub(crate) fn range(values: &[Option<SampleReading>]) -> [Option<SampleReading>;
     ]
 }
 
-pub(crate) fn print(data_dir: Option<PathBuf>, filter: &str) -> Result<(), Box<dyn Error>> {
-    use std::io::Write as _;
+pub(crate) fn print(
+    data_dir: Option<PathBuf>,
+    filter: &str,
+    terminal: Option<Terminal>,
+) -> Result<(), Box<dyn Error>> {
     let location = DataLocation::resolve(data_dir, DataUse::Read)?;
     let recording = Recording::read(&location, &mut None)?;
     let window = &recording.window;
     let mut out = io::stdout().lock();
     let channels = window.channels(StatusView::All, filter);
-    if channels.is_empty() {
+    if let Some(terminal) = terminal {
+        terminal.title(&mut out, "Sensors")?;
+        if channels.is_empty() {
+            writeln!(
+                out,
+                "  {}",
+                terminal.wrap("No channels match this selection.", 2)
+            )?;
+        } else {
+            write_ranges(&mut out, terminal, window, &channels)?;
+        }
+        writeln!(out)?;
+    } else if channels.is_empty() {
         writeln!(out, "No channels match this selection.")?;
-        return Ok(());
-    }
-    writeln!(
-        out,
-        "{:<34} {:>13} {:>13} {:>13}",
-        "Sensor (30 s)", "Latest", "Minimum", "Maximum"
-    )?;
-    for channel in channels {
-        let values = window.values(channel);
-        let [min, max] = range(values);
-        let show = |value| status_view::measurement(value, channel.unit);
+    } else {
         writeln!(
             out,
             "{:<34} {:>13} {:>13} {:>13}",
-            channel.key.replace(char::is_control, " "),
-            show(values.last().copied().flatten()),
-            show(min),
-            show(max)
+            "Sensor (30 s)", "Latest", "Minimum", "Maximum"
         )?;
+        for channel in channels {
+            let [latest, min, max] = measurements(window, channel);
+            writeln!(
+                out,
+                "{:<34} {latest:>13} {min:>13} {max:>13}",
+                channel.key.replace(char::is_control, " ")
+            )?;
+        }
     }
     Ok(())
+}
+
+fn measurements(window: &SensorWindow, channel: &Channel) -> [String; 3] {
+    let values = window.values(channel);
+    let [min, max] = range(values);
+    [values.last().copied().flatten(), min, max]
+        .map(|reading| status_view::measurement(reading, channel.unit))
+}
+
+fn write_ranges(
+    out: &mut impl Write,
+    terminal: Terminal,
+    window: &SensorWindow,
+    channels: &[&Channel],
+) -> io::Result<()> {
+    let key_width = terminal.width.saturating_sub(2 + 3 * 14 + 1).min(64);
+    let stacked = key_width < 16;
+    let heading = if stacked {
+        "Last 30 seconds".to_owned()
+    } else {
+        format!(
+            "{:<key_width$} {:>13} {:>13} {:>13}",
+            "Sensor (30 s)", "Latest", "Minimum", "Maximum"
+        )
+    };
+    writeln!(out, "  {}", terminal.paint(Tone::Muted, heading))?;
+    for channel in channels {
+        let key = channel.key.replace(char::is_control, " ");
+        let values = measurements(window, channel);
+        if stacked || values.iter().any(|value| value.chars().count() > 13) {
+            writeln!(
+                out,
+                "\n  {}",
+                terminal.paint(Tone::Strong, terminal.wrap(&key, 2))
+            )?;
+            for (label, value) in ["Latest", "Minimum", "Maximum"].into_iter().zip(values) {
+                writeln!(out, "    {label:<7}  {}", terminal.wrap(&value, 13))?;
+            }
+        } else {
+            let [latest, min, max] = values;
+            let latest = terminal.paint(Tone::Strong, format_args!("{latest:>13}"));
+            let name = if key.chars().count() > key_width {
+                writeln!(out, "  {}", terminal.wrap(&key, 2))?;
+                ""
+            } else {
+                &key
+            };
+            writeln!(out, "  {name:<key_width$} {latest} {min:>13} {max:>13}")?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use blackbox_core::{Catalog, Channel, Prominence, Unit};
+
+    use super::SensorWindow;
+    use crate::status_view::StatusView;
+    use crate::terminal::Terminal;
+
+    #[test]
+    fn narrow_sensor_ranges_keep_long_keys_and_label_missing_values() {
+        let key = "board.hwinfo.temperature.regulator";
+        let window = SensorWindow::new(
+            Catalog {
+                channels: vec![Channel::new(
+                    key,
+                    Unit::Celsius,
+                    "board",
+                    Prominence::Detail,
+                )],
+                sources: Vec::new(),
+            },
+            &[],
+        );
+        let channels = window.channels(StatusView::All, "");
+        for width in [24, 40, 60, 61, 72, 80] {
+            let mut out = Vec::new();
+            super::write_ranges(&mut out, Terminal::plain(width), &window, &channels)
+                .expect("write to memory");
+            let text = String::from_utf8(out).expect("readable text");
+            assert!(
+                text.lines().all(|line| line.chars().count() < width),
+                "{width}: {text}"
+            );
+            assert!(
+                text.replace(char::is_whitespace, "").contains(key),
+                "{text}"
+            );
+            for column in ["Latest", "Minimum", "Maximum"] {
+                assert!(text.contains(column), "{text}");
+            }
+            assert_eq!(text.matches("— °C").count(), 3, "{text}");
+        }
+    }
 }

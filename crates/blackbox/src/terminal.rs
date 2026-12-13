@@ -98,17 +98,24 @@ impl Terminal {
             return text.to_string();
         }
         let code = match tone {
-            Tone::Accent => "1;36",
+            Tone::Accent => "1;38;5;75",
             Tone::Strong => "1",
-            Tone::Muted => "90",
-            Tone::Good => "32",
-            Tone::Warning => "33",
-            Tone::Error => "1;31",
+            Tone::Muted => "38;5;109",
+            Tone::Good => "38;5;79",
+            Tone::Warning => "38;5;222",
+            Tone::Error => "1;38;5;210",
         };
         format!("\x1b[{code}m{text}\x1b[0m")
     }
 
     pub(crate) fn title(self, out: &mut impl Write, name: &str) -> io::Result<()> {
+        if 17 + name.chars().count() >= self.width {
+            return writeln!(
+                out,
+                "\n  {}\n",
+                self.paint(Tone::Accent, self.wrap(name, 2))
+            );
+        }
         writeln!(
             out,
             "\n  {}  {}  {}\n",
@@ -234,12 +241,13 @@ impl Terminal {
             if let Some(version) = line.strip_prefix("  blackbox  ") {
                 writeln!(
                     out,
-                    "  {}  {version}",
-                    self.paint(Tone::Accent, "▌ blackbox")
+                    "  {}  {}",
+                    self.paint(Tone::Accent, "▌ blackbox"),
+                    self.wrap(version, 14)
                 )?;
             } else if line.starts_with("    blackbox ") || line.starts_with("    -") {
                 let (command, hint) = line.trim().split_once("  ").unwrap_or((line.trim(), ""));
-                let command = self.paint(Tone::Accent, command);
+                let command = self.paint(Tone::Accent, self.wrap(command, 4));
                 if hint.is_empty() {
                     writeln!(out, "    {command}")?;
                 } else if self.width > line.chars().count() {
@@ -248,7 +256,9 @@ impl Terminal {
                     writeln!(out, "    {command}\n      {}", self.wrap(hint.trim(), 6))?;
                 }
             } else if line.trim_start().starts_with('-') || line.starts_with("  blackbox ") {
-                writeln!(out, "{}", self.paint(Tone::Accent, line))?;
+                let indent = line.len() - line.trim_start().len();
+                let command = self.wrap(line.trim_start(), indent);
+                writeln!(out, "{:indent$}{}", "", self.paint(Tone::Accent, command))?;
             } else if line.chars().count() >= self.width {
                 let indent = line.len() - line.trim_start().len();
                 writeln!(out, "{:indent$}{}", "", self.wrap(line.trim(), indent))?;
@@ -259,5 +269,19 @@ impl Terminal {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Color, Terminal};
+
+    impl Terminal {
+        pub(crate) fn plain(width: usize) -> Self {
+            Self {
+                width,
+                color: Color::Plain,
+            }
+        }
     }
 }

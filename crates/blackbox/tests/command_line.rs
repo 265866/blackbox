@@ -193,6 +193,15 @@ fn a_timed_run_stops_cleanly_and_its_samples_read_back() {
         "{ranges}"
     );
     assert!(!report.contains('\x1b'), "{report}");
+    assert!(!ranges.contains('\x1b'), "{ranges}");
+    let sensor_screen = screen(&run_in(
+        &scratch.0,
+        &["sensors", "--channel", "SAMPLER.INTERVAL", "--color=always"],
+    ));
+    for name in ["Latest", "Minimum", "Maximum", "sampler.interval"] {
+        assert!(sensor_screen.contains(name), "{sensor_screen}");
+    }
+    assert!(!sensor_screen.contains("ring.commit"), "{sensor_screen}");
 
     let summary = screen(&run_in(&scratch.0, &["status", "--color", "always"]));
     assert!(summary.contains("Stopped cleanly"), "{summary}");

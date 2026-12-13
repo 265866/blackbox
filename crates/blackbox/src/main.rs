@@ -65,7 +65,9 @@ fn main() -> ExitCode {
             tab,
             color,
         } => tui::run(data_dir, tab, color),
-        Invocation::Sensors { data_dir, filter } => sensor_window::print(data_dir, &filter),
+        Invocation::Sensors { data_dir, filter } => {
+            sensor_window::print(data_dir, &filter, terminal)
+        }
         Invocation::Tray(action) => tray_action::run(action),
         Invocation::Update(action) => action.run(),
         Invocation::Run { data_dir, duration } => recording::run(data_dir, duration),
