@@ -122,6 +122,7 @@ pub(crate) enum Invocation {
     Incidents {
         data_dir: Option<PathBuf>,
         since: Option<Duration>,
+        filter: Option<String>,
     },
     /// Show one incident in full.
     Show {
@@ -214,6 +215,7 @@ impl Invocation {
             },
             Some(("incidents", incidents)) => Self::Incidents {
                 data_dir,
+                filter: incidents.get_one::<String>("filter").cloned(),
                 since: incidents
                     .get_one::<u64>("since")
                     .map(|&days| Duration::from_hours(days * 24)),
@@ -507,39 +509,39 @@ const HELP_PAGE: &str = r"  blackbox  {version}    Windows crash recorder
   Usage: blackbox [OPTIONS] [COMMAND]
 
   Dashboard
-    blackbox tui              Open the live dashboard (default in a terminal)
-    blackbox sensors          Latest readings and ranges over 30 seconds
-    blackbox tray             Show the tray icon. Use tray enable for sign-in
-    blackbox update           Check for updates. See update policy --help
+    blackbox tui                  Live dashboard (default in a terminal)
+    blackbox sensors              Latest readings and ranges over 30 seconds
+    blackbox tray                 Show tray icon. Use tray enable for sign-in
+    blackbox update               Check for updates. See update policy --help
 
   Check this PC
-    blackbox status           Recorder health and latest sensor readings
-    blackbox tail             Recent samples, 100 ms apart
-    blackbox doctor           Check dump settings, recording and drivers
-    blackbox doctor --probe   Read motherboard sensors now
+    blackbox status               Recorder health and latest sensor readings
+    blackbox tail                 Recent samples, 100 ms apart
+    blackbox doctor               Check dump settings, recording and drivers
+    blackbox doctor --probe       Read motherboard sensors now
 
   Investigate a crash
-    blackbox incidents        List incidents, oldest first
-    blackbox show <ID>        Inspect one incident and its evidence
+    blackbox incidents            List oldest first. Search with --filter TEXT
+    blackbox show <ID>            Inspect one incident and its evidence
     blackbox show <ID> --samples  Read every saved sample before an incident
-    blackbox decode           Decode hardware errors and restarts
-    blackbox analyze <DUMP>   Analyze a dump with WinDbg
+    blackbox decode               Decode hardware errors and restarts
+    blackbox analyze <DUMP>       Analyze a dump with WinDbg
 
   Record
-    blackbox run              Record until Ctrl+C
-    blackbox install          Start at boot as a service (administrator)
-    blackbox uninstall        Stop and remove the service (administrator)
-    blackbox service          Entry point for Windows Service Control
+    blackbox run                  Record until Ctrl+C
+    blackbox install              Start at boot as a service (administrator)
+    blackbox uninstall            Stop and remove the service (administrator)
+    blackbox service              Entry point for Windows Service Control
 
   Try a 10-second recording
     blackbox run --data-dir .\capture --duration 10
     blackbox status --data-dir .\capture
 
   Options
-    --data-dir <PATH>         Folder for recordings (env BLACKBOX_DATA_DIR)
-    --color <WHEN>            auto (default), always or never
-    -h, --help                Help for a command, e.g. blackbox tail --help
-    -V, --version             Print version
+    --data-dir <PATH>             Folder for recordings (env BLACKBOX_DATA_DIR)
+    --color <WHEN>                auto (default), always or never
+    -h, --help                    Help for a command, e.g. blackbox tail --help
+    -V, --version                 Print version
 ";
 
 /// The `incidents` command.
@@ -554,7 +556,19 @@ fn incidents_command() -> Command {
                 .long("since")
                 .value_name("DAYS")
                 .value_parser(RangedU64ValueParser::<u64>::new().range(1..=36_500))
-                .help("List only the incidents of the last DAYS days [default: all of them]"),
+                .help("How many days to search [default: all incidents]"),
+        )
+        .arg(
+            Arg::new("filter")
+                .long("filter")
+                .value_name("TEXT")
+                .help("Match part of the ID, class, summary or fingerprint, ignoring case"),
+        )
+        .after_help(
+            "Examples:
+  blackbox incidents --since 7 --filter WHEA
+  blackbox incidents --filter \"bug check\"
+  blackbox show 12",
         )
 }
 
@@ -748,6 +762,7 @@ mod tests {
             Invocation::Incidents {
                 data_dir: None,
                 since: Some(Duration::from_hours(60 * 24)),
+                filter: None,
             },
             "60 days"
         );

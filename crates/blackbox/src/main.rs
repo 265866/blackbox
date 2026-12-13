@@ -85,9 +85,11 @@ fn main() -> ExitCode {
         Invocation::Uninstall => service_setup::uninstall(),
         Invocation::Status { data_dir, view } => reading::status(data_dir, view, terminal),
         Invocation::Decode { since, output } => decoding::decode(since, output, terminal),
-        Invocation::Incidents { data_dir, since } => {
-            incident_reading::incidents(data_dir, since, terminal)
-        }
+        Invocation::Incidents {
+            data_dir,
+            since,
+            filter,
+        } => incident_reading::incidents(data_dir, since, filter.as_deref(), terminal),
         Invocation::Show {
             data_dir,
             id,

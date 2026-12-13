@@ -93,6 +93,12 @@ fn the_start_page_offers_a_short_recording_and_help_lists_real_commands() {
         assert!(help.contains(command), "{help}");
     }
     assert!(!help.contains("-worker"), "{help}");
+    let incidents = screen(&run(&["incidents", "--color=always", "--help"]));
+    assert!(incidents.contains("--filter <TEXT>"), "{incidents}");
+    assert!(
+        incidents.contains("blackbox incidents --since 7 --filter WHEA"),
+        "{incidents}"
+    );
     let plain = run(&["--color", "never", "--help"]);
     assert!(plain.status.success(), "{plain:?}");
     assert!(!stdout(&plain).contains('\x1b'), "plain help: {plain:?}");
@@ -396,6 +402,40 @@ fn save_incident_with_board_sensors(dir: &Path) -> String {
         .attach_samples(id, Some(&catalog), &[previous, frame])
         .expect("attached");
     id.to_string()
+}
+
+#[test]
+fn incident_filters_work_with_dates_and_keep_the_plain_list_format() {
+    let scratch = ScratchDir::new("filter");
+    let id = save_incident_with_board_sensors(&scratch.0);
+    let all = run_in(&scratch.0, &["incidents"]);
+    assert!(
+        all.status.success() && stdout(&all).starts_with(&format!("#{id} ")),
+        "{all:?}"
+    );
+    for query in [id.as_str(), "ORDER_STOP", "Windows KEPT"] {
+        let matched = run_in(&scratch.0, &["incidents", "--filter", query]);
+        assert!(matched.status.success(), "{matched:?}");
+        assert_eq!(matched.stdout, all.stdout, "{query}");
+    }
+    let missing = screen(&run_in(
+        &scratch.0,
+        &["incidents", "--filter", "absent", "--color=always"],
+    ));
+    assert!(missing.contains("No incidents match"), "{missing}");
+    assert!(!missing.contains("blackbox show"), "{missing}");
+    let old = run_in(&scratch.0, &["incidents", "--filter", &id, "--since", "1"]);
+    assert!(old.status.success(), "{old:?}");
+    assert_eq!(
+        stdout(&old),
+        "No incidents match this filter in the last day.\n",
+        "{old:?}"
+    );
+    assert_eq!(
+        run(&["incidents", "--filter"]).status.code(),
+        Some(2),
+        "missing filter text"
+    );
 }
 
 #[test]

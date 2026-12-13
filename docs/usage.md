@@ -387,7 +387,7 @@ read it.
 | `blackbox status [--all]` | Shows recorder health, sample age and recent readings. Add `--all` for every source and channel. |
 | `blackbox tail [--seconds N] [--channel TEXT]... [--all] [--ages]` | Prints the samples of the last `N` seconds before the newest, 5 by default, one row each. |
 | `blackbox decode [--since DAYS] [--json]` | Decodes the WHEA errors, bug checks and unexpected restarts in the System log, oldest first, each with a search fingerprint. Without `--since` it reads the whole log. |
-| `blackbox incidents [--since DAYS]` | Lists the incidents the recorder found, oldest first: each one's time, class, count, summary and search fingerprint. Without `--since` it lists all of them. |
+| `blackbox incidents [--since DAYS] [--filter TEXT]` | Lists incidents oldest first. The optional filter matches part of the number, class, summary or search fingerprint, ignoring case. |
 | `blackbox show ID [--samples] [--channel TEXT]... [--all]` | Prints the incident, evidence, system changes and samples for the last minute. Use `--samples` for just the complete saved timeline. Choose channels as in `tail`. |
 | `blackbox doctor [--all]` | Checks whether a crash or freeze will leave evidence. Add `--all` for explanations and manual fixes. |
 | `blackbox doctor --probe` | Reads live motherboard sensors once without starting a recording or changing settings. |
