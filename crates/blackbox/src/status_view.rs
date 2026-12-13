@@ -157,7 +157,7 @@ impl StatusView {
         Ok(())
     }
 
-    fn channels(self, catalog: &Catalog) -> Vec<&Channel> {
+    pub(crate) fn channels(self, catalog: &Catalog) -> Vec<&Channel> {
         let mut channels: Vec<&Channel> = catalog
             .channels
             .iter()
@@ -281,7 +281,7 @@ fn group(key: &str) -> SensorGroup {
     }
 }
 
-fn measurement(reading: Option<SampleReading>, unit: Unit) -> String {
+pub(crate) fn measurement(reading: Option<SampleReading>, unit: Unit) -> String {
     let value = reading.map_or_else(|| "—".to_owned(), |reading| reading.value_text(unit));
     match unit {
         Unit::Celsius => format!("{value} °C"),
@@ -298,7 +298,7 @@ fn measurement(reading: Option<SampleReading>, unit: Unit) -> String {
 }
 
 /// One point per frame on the channel's own scale. A dot marks a missing reading.
-fn sparkline(values: &[Option<f32>]) -> String {
+pub(crate) fn sparkline(values: &[Option<f32>]) -> String {
     let numbers = values.iter().flatten().copied();
     let min = numbers.clone().fold(f32::INFINITY, f32::min);
     let max = numbers.fold(f32::NEG_INFINITY, f32::max);

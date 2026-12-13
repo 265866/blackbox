@@ -1,10 +1,10 @@
 use std::error::Error;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::time::Duration;
 
 use blackbox_core::incidents::{IncidentList, IncidentReport, Store, StoreAccess};
-use blackbox_core::{SystemClock, TailColumns, TailOptions};
+use blackbox_core::{SystemClock, TailColumns, TailOptions, TailTable};
 use blackbox_win::LocalZone;
 
 use crate::data_location::{DataLocation, DataUse};
@@ -17,8 +17,6 @@ pub(crate) fn incidents(
     since: Option<Duration>,
     terminal: Option<Terminal>,
 ) -> Result<(), Box<dyn Error>> {
-    use std::io::Write as _;
-
     use blackbox_core::Clock as _;
 
     let explicit = data_dir.is_some();
@@ -79,6 +77,7 @@ pub(crate) fn show(
     data_dir: Option<PathBuf>,
     id: i64,
     columns: TailColumns,
+    samples: bool,
     terminal: Option<Terminal>,
 ) -> Result<(), Box<dyn Error>> {
     let location = DataLocation::resolve(data_dir, DataUse::Read)?;
@@ -87,6 +86,30 @@ pub(crate) fn show(
         .detail(id)?
         .ok_or_else(|| format!("there is no incident #{id}; `blackbox incidents` lists them"))?;
     let zone = LocalZone::current();
+    if samples {
+        let table = TailTable::new(
+            &detail.frames,
+            detail.catalog.as_ref(),
+            &TailOptions {
+                columns,
+                ..TailOptions::default()
+            },
+            reading::local_zone(zone.as_ref()),
+        );
+        let mut out = io::stdout().lock();
+        if table.is_empty() {
+            writeln!(out, "No samples saved for incident #{id}.")?;
+        } else if table.channel_count() == 0 {
+            writeln!(out, "No channels match this selection.")?;
+        } else {
+            write!(
+                out,
+                "{}",
+                table.with_width(terminal.map_or(usize::MAX, |t| t.width - 1))
+            )?;
+        }
+        return Ok(());
+    }
     let report = IncidentReport {
         detail: &detail,
         zone: reading::local_zone(zone.as_ref()),

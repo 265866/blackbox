@@ -202,7 +202,7 @@ fn tone(verdict: Verdict) -> Tone {
 }
 
 /// Everything the checks decide from, read now.
-fn inputs(data_dir: Option<PathBuf>) -> Result<DoctorInputs, Box<dyn Error>> {
+pub(crate) fn inputs(data_dir: Option<PathBuf>) -> Result<DoctorInputs, Box<dyn Error>> {
     let dump = blackbox_win::dump_settings();
     let location = DataLocation::resolve(data_dir, DataUse::Read)?;
     let machine = MachineFacts {

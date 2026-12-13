@@ -51,10 +51,12 @@ mod registry;
 mod ring_file;
 mod service;
 mod service_exit;
+mod setup;
 mod stop_event;
 mod system_messages;
 mod system_resources;
 mod terminal_width;
+mod tray;
 mod unreadable_event;
 mod wide;
 mod win_error;
@@ -98,11 +100,13 @@ pub use pdh_source::PdhSource;
 pub use ring_file::{RingFile, RingFileError};
 pub use service::{SERVICE_NAME, install_service, run_service, service_state, uninstall_service};
 pub use service_exit::ServiceExit;
+pub use setup::Setup;
 pub use stop_event::{PeriodicTimer, StopEvent};
 pub use system_messages::SystemMessages;
 pub use system_resources::{
     free_bytes, installed_memory, kernel_pool_bytes, paging_files, system_drive,
 };
 pub use terminal_width::{terminal_color, terminal_width};
+pub use tray::{Tray, TrayEvent};
 pub use unreadable_event::UnreadableEvent;
 pub use win_error::WinError;

@@ -1,6 +1,8 @@
+use std::error::Error;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
+use std::{env, io};
 
 use blackbox_core::doctor::CrashKeyFix;
 use blackbox_core::{AgeDisplay, TailColumns};
@@ -10,6 +12,16 @@ use clap::parser::ValueSource;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 
 use crate::status_view::StatusView;
+use crate::tray_action::TrayAction;
+use crate::tui::Tab;
+use crate::updates::{self, Policy};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UpdateAction {
+    Check,
+    Install,
+    Policy(Option<Policy>),
+}
 
 /// How `blackbox decode` prints what it decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,9 +61,38 @@ pub(crate) enum Confirm {
     Assume,
 }
 
+impl UpdateAction {
+    pub(crate) fn run(self) -> Result<(), Box<dyn Error>> {
+        use std::io::Write as _;
+
+        let message = match self {
+            Self::Check => updates::check()?.to_string(),
+            Self::Install => updates::install()?.to_string(),
+            Self::Policy(mode) => {
+                if let Some(mode) = mode {
+                    updates::set_policy(mode)?;
+                }
+                format!("Startup updates: {}", updates::policy()?)
+            }
+        };
+        writeln!(io::stdout().lock(), "{message}")?;
+        Ok(())
+    }
+}
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Invocation {
+    Dashboard {
+        data_dir: Option<PathBuf>,
+        tab: Tab,
+        color: bool,
+    },
+    Sensors {
+        data_dir: Option<PathBuf>,
+        filter: String,
+    },
+    Update(UpdateAction),
+    Tray(TrayAction),
     /// Record in the foreground until Ctrl+C or the duration ends.
     Run {
         data_dir: Option<PathBuf>,
@@ -86,6 +127,7 @@ pub(crate) enum Invocation {
     Show {
         data_dir: Option<PathBuf>,
         id: i64,
+        samples: bool,
         columns: TailColumns,
     },
     /// Check whether a crash will leave evidence, and fix the dump settings.
@@ -118,6 +160,29 @@ impl Invocation {
         let matches = command().try_get_matches_from(arguments)?;
         let data_dir = matches.get_one::<PathBuf>("data-dir").cloned();
         Ok(match matches.subcommand() {
+            Some(("tui", options)) => Self::Dashboard {
+                data_dir,
+                color: match options.get_one::<String>("color").map(String::as_str) {
+                    Some("never") => false,
+                    Some("always") => true,
+                    _ => env::var_os("NO_COLOR").is_none_or(|s| s.is_empty()),
+                },
+                tab: match options.get_one::<String>("tab").map(String::as_str) {
+                    Some("sensors") => Tab::Sensors,
+                    Some("incidents") => Tab::Incidents,
+                    Some("doctor") => Tab::Doctor,
+                    Some("settings") => Tab::Settings,
+                    _ => Tab::Overview,
+                },
+            },
+            Some(("sensors", options)) => Self::Sensors {
+                data_dir,
+                filter: options
+                    .get_one::<String>("channel")
+                    .cloned()
+                    .unwrap_or_default(),
+            },
+            Some((name @ ("tray" | "update"), options)) => preferences(name, options),
             Some(("run", run)) => Self::Run {
                 data_dir,
                 duration: run
@@ -155,6 +220,7 @@ impl Invocation {
             },
             Some(("show", show)) => Self::Show {
                 data_dir,
+                samples: show.get_flag("samples"),
                 id: show.get_one::<i64>("id").copied().unwrap_or(0),
                 columns: sample_columns(show),
             },
@@ -191,6 +257,31 @@ impl Invocation {
     }
 }
 
+fn preferences(name: &str, options: &ArgMatches) -> Invocation {
+    if name == "tray" {
+        Invocation::Tray(match options.subcommand_name() {
+            Some("enable") => TrayAction::Enable,
+            Some("disable") => TrayAction::Disable,
+            Some("status") => TrayAction::Status,
+            Some("stop") => TrayAction::Stop,
+            Some("host") => TrayAction::Host,
+            _ => TrayAction::Start,
+        })
+    } else {
+        Invocation::Update(match options.subcommand() {
+            Some(("install", _)) => UpdateAction::Install,
+            Some(("policy", args)) => {
+                UpdateAction::Policy(match args.get_one::<String>("mode").map(String::as_str) {
+                    Some("off") => Some(Policy::Off),
+                    Some("notify") => Some(Policy::Notify),
+                    Some("auto") => Some(Policy::Auto),
+                    _ => None,
+                })
+            }
+            _ => UpdateAction::Check,
+        })
+    }
+}
 fn doctor_action(doctor: &ArgMatches) -> DoctorAction {
     if doctor.get_flag("probe") {
         return DoctorAction::Probe;
@@ -268,6 +359,49 @@ fn tail_command() -> Command {
         )
 }
 
+fn dashboard_commands() -> [Command; 4] {
+    [
+        Command::new("tui")
+            .about("Open the interactive dashboard (default in a terminal)")
+            .arg(
+                Arg::new("tab")
+                    .long("tab")
+                    .value_parser(["overview", "sensors", "incidents", "doctor", "settings"])
+                    .help("Open this view"),
+            ),
+        Command::new("sensors")
+            .about("Show latest, minimum and maximum sensor readings over the last 30 seconds")
+            .arg(
+                Arg::new("channel")
+                    .long("channel")
+                    .value_name("TEXT")
+                    .help("Filter channel keys, ignoring case"),
+            ),
+        Command::new("tray")
+            .about("Manage the notification area icon for this user (default: start)")
+            .subcommand(Command::new("start").about("Show the icon now"))
+            .subcommand(Command::new("stop").about("Hide the icon until started again"))
+            .subcommand(Command::new("enable").about("Show the icon now and at sign-in"))
+            .subcommand(Command::new("disable").about("Hide the icon and turn off sign-in startup"))
+            .subcommand(Command::new("status").about("Show icon and sign-in settings"))
+            .subcommand(Command::new("host").hide(true)),
+        Command::new("update")
+            .about("Check for a stable release or manage updates for this user (default: check)")
+            .subcommand(Command::new("check").about("Ask GitHub for the latest stable release"))
+            .subcommand(Command::new("install").about("Verify and run the latest setup if newer"))
+            .subcommand(
+                Command::new("policy")
+                    .about("Show or set startup updates")
+                    .arg(
+                        Arg::new("mode")
+                            .value_parser(["off", "notify", "auto"])
+                            .help(
+                                "Skip checks, notify only, or install verified updates at startup",
+                            ),
+                    ),
+            ),
+    ]
+}
 /// The command-line parser.
 fn command() -> Command {
     let data_dir = Arg::new("data-dir")
@@ -326,6 +460,7 @@ Try a short recording in a folder you can write to:
                 .default_value("auto")
                 .help("Use terminal colors"),
         )
+        .subcommands(dashboard_commands())
         .subcommand(run)
         .subcommand(
             Command::new("service")
@@ -369,7 +504,13 @@ Try a short recording in a folder you can write to:
 const HELP_PAGE: &str = r"  blackbox  {version}    Windows crash recorder
   See the last seconds before a crash, freeze or power loss.
 
-  Usage: blackbox [OPTIONS] <COMMAND>
+  Usage: blackbox [OPTIONS] [COMMAND]
+
+  Dashboard
+    blackbox tui              Open the live dashboard (default in a terminal)
+    blackbox sensors          Latest readings and ranges over 30 seconds
+    blackbox tray             Show the tray icon. Use tray enable for sign-in
+    blackbox update           Check for updates. See update policy --help
 
   Check this PC
     blackbox status           Recorder health and latest sensor readings
@@ -380,6 +521,7 @@ const HELP_PAGE: &str = r"  blackbox  {version}    Windows crash recorder
   Investigate a crash
     blackbox incidents        List incidents, oldest first
     blackbox show <ID>        Inspect one incident and its evidence
+    blackbox show <ID> --samples  Read every saved sample before an incident
     blackbox decode           Decode hardware errors and restarts
     blackbox analyze <DUMP>   Analyze a dump with WinDbg
 
@@ -429,6 +571,12 @@ fn show_command() -> Command {
                 .required(true)
                 .value_parser(RangedI64ValueParser::<i64>::new().range(1..))
                 .help("The incident's number, as `blackbox incidents` lists it"),
+        )
+        .arg(
+            Arg::new("samples")
+                .long("samples")
+                .action(ArgAction::SetTrue)
+                .help("Print just the complete saved timeline at its original resolution"),
         )
         .args(channel_args())
         .after_help(
@@ -608,6 +756,7 @@ mod tests {
             Invocation::Show {
                 data_dir: None,
                 id: 12,
+                samples: false,
                 columns: TailColumns::Summary,
             },
             "incident 12"

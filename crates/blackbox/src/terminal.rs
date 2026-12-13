@@ -211,6 +211,7 @@ impl Terminal {
   See the last seconds before a crash, freeze or power loss.
 
   Check this PC
+    blackbox tui              Explore the interactive dashboard
     blackbox status           Recorder health and recent sensor trends
     blackbox doctor           Check if a crash will leave evidence
     blackbox incidents        Find a crash to investigate
