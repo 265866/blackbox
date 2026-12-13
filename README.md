@@ -20,9 +20,12 @@ second straight to the drive, and every block carries a checksum, so after a pow
 everything up to the last whole write. The optional PawnIO driver adds CPU and motherboard
 readings. Sensor availability depends on the hardware. It analyzes dumps only with WinDbg installed. It
 names what Windows recorded but doesn't say what caused it. It runs only on Windows on x86-64 and
-stores data only on this machine. It sends nothing anywhere, except that the debugger asks
-Microsoft's symbol server for the symbols of the modules in a dump it analyzes.
+keeps recordings and crash evidence on this machine. The debugger requests symbols from
+Microsoft. [Update checks](docs/install.md#update) contact GitHub and send the blackbox version.
 
+- **Watch live readings and explore earlier crashes.** Run `blackbox` in a terminal. Filter
+  sensors, pause the display, or step through samples saved with an incident. The optional
+  [tray icon](docs/usage.md#use-the-tray-icon) opens the dashboard from the taskbar.
 - **Records in the background.** The `blackbox` service starts with Windows and records into
   `%ProgramData%\blackbox`, using about half a percent of one CPU core. See
   [Use blackbox](docs/usage.md#record-in-the-background).
@@ -55,7 +58,12 @@ Microsoft's symbol server for the symbols of the modules in a dump it analyzes.
 - **Works without an extra driver.** Windows performance counters, NVIDIA's NVML, the display
   kernel and the NVMe health log also work without elevation.
 
-`blackbox tail --seconds 1` after a minute of recording on an i9-9900K with an RTX 3060 Ti:
+[![The blackbox terminal dashboard shows recent sensor readings and a graph for the selected channel](docs/dashboard.png)](docs/usage.md#use-the-dashboard)
+
+<details>
+<summary>Sample output from <code>blackbox tail --seconds 1</code></summary>
+
+The recorder ran for a minute on an i9-9900K with an RTX 3060 Ti.
 
 ```text
 time          sampler.interval  cpu.package.power  cpu.frequency  cpu.utility  gpu0.temperature  gpu0.power  gpu0.clock.graphics  nvme0.temperature
@@ -72,6 +80,8 @@ UTC-08:00                   ms                  W            MHz            %   
 15:53:02.892            100.25              123.9           4681         84.0              42.0        18.7                  210               40.0
 ```
 
+</details>
+
 ## Quick start
 
 You need Windows 10 or 11 on x86-64, and PowerShell. Releases aren't signed yet, so Windows
@@ -82,15 +92,15 @@ check a download.
    and [verify the download](docs/verifying-releases.md). A portable ZIP is also available.
 2. Run setup and leave **Install and start the background recorder** checked. Setup asks for
    administrator access and adds `%ProgramFiles%\blackbox\bin` to the system `PATH`.
-   Clear the checkbox to install just the command line.
-3. Open a new terminal and check that the service is recording.
+   Clear the checkbox to install the terminal tools without the service.
+3. Open the dashboard in a new terminal. If you installed the service, look for **Recording**.
 
    ```powershell
-   blackbox status
+   blackbox
    ```
 
-   Look for a running recorder and a sample less than a second old. The terminal shows
-   recent trends by sensor. Run `blackbox status --all` for the complete channel list.
+   Press `2` for all sensors, `3` for incidents, or `?` for shortcuts. Press `q` to quit.
+   For a single report, run `blackbox status`. Add `--all` for the complete channel list.
 
 4. Print the last 5 seconds:
 
@@ -111,6 +121,7 @@ directory of your own and stop with Ctrl+C:
 blackbox --data-dir "$env:LOCALAPPDATA\blackbox" run
 ```
 
+If you enabled the tray icon at sign-in, run `blackbox tray disable` before removal.
 Remove blackbox from **Settings > Apps > Installed apps**. Your recordings stay in
 `%ProgramData%\blackbox`. See [Remove](docs/install.md#remove) for the portable version.
 
