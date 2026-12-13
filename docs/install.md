@@ -21,7 +21,8 @@ winget install namazso.PawnIO
 3. Run setup. It puts `blackbox.exe` in `%ProgramFiles%\blackbox\bin` and adds that directory
    to the system `PATH` for all users.
 4. Leave **Install and start the background recorder** checked to record at startup.
-   Clear it for the command line alone. Setup leaves crash settings and drivers alone.
+   Clear it to install the terminal tools without the service. Setup leaves crash settings and
+   drivers alone.
 5. Open a new terminal and run `blackbox --version`. If you selected the recorder,
    run `blackbox status` and `blackbox doctor`. If the terminal still uses an old PATH,
    close all terminal windows and reopen Terminal from Start. Use `where.exe blackbox`
@@ -96,7 +97,34 @@ elevated prompt; it doesn't ask Windows to elevate it.
 
 ## Update
 
-Run the new setup EXE. Keep the recorder selected to update the service. Clearing the box
+Run `blackbox update` to check GitHub for the latest stable release. The request includes the
+blackbox version. Recordings and crash evidence stay on your PC.
+
+For a setup installation, run `blackbox update install` to download a newer installer, verify
+its [attestation](verifying-releases.md#check-the-attestation), and start setup. The updater
+closes your dashboard and tray. Windows may ask for administrator approval. Setup replaces
+the recorder if it manages one. If you have no service, the update leaves it uninstalled.
+After setup finishes, reopen `blackbox` and run `blackbox tray` if you want the icon back.
+
+### Choose when to check
+
+Run `blackbox update policy` to see the policy for your Windows account. Set it in
+`blackbox tui --tab settings` or choose a command below.
+
+| Command | What happens when the dashboard or tray starts |
+| --- | --- |
+| `blackbox update policy off` | Skip automatic checks. This is the default for a portable copy. Manual checks still work. |
+| `blackbox update policy notify` | Show a notice for a newer release. This is the setup default. The result stays in the cache for 24 hours. |
+| `blackbox update policy auto` | Check for a newer release and run verified setup if one is available. This requires a setup installation. |
+
+With `notify` or `auto`, a tray that stays open also checks daily. Those checks only notify.
+The service and commands such as `blackbox status` never check for updates. If your account
+uses `auto`, a portable copy treats it as `notify`.
+
+### Update manually
+
+If you installed the service manually, the updater leaves it alone. To update with setup,
+run the new setup EXE. Keep the recorder selected to update the service. Clearing the box
 removes a recorder managed by setup. An existing manual service at the standard path becomes
 managed by setup when you select the recorder. Recordings stay in `%ProgramData%\blackbox`.
 
@@ -112,6 +140,9 @@ delete it. A new version upgrades `blackbox.db` to its schema when the service s
 older version then refuses it, so going back means moving it away.
 
 ## Remove
+
+Close any open dashboard. If you enabled the icon at sign-in, run `blackbox tray disable`
+before removing the program. Otherwise, use `blackbox tray stop` to quit the tray.
 
 If you want to reverse changes made by `blackbox doctor --fix`, run
 `blackbox doctor --undo` as administrator before uninstalling.

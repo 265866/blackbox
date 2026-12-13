@@ -69,7 +69,7 @@ pub(crate) fn windows_apps_dir() -> Option<PathBuf> {
 /// The path of the known folder `id`, from the machine's settings rather than an environment
 /// variable, which a user can set for their elevated processes too.
 #[expect(unsafe_code, reason = "SHGetKnownFolderPath is a Win32 call")]
-fn known_folder(id: &GUID) -> Result<PathBuf, DataDirError> {
+pub(crate) fn known_folder(id: &GUID) -> Result<PathBuf, DataDirError> {
     use std::os::windows::ffi::OsStringExt as _;
 
     let mut path: PWSTR = ptr::null_mut();

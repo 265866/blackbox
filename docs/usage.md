@@ -8,15 +8,56 @@ every command and where the files live.
 
 The commands are for PowerShell or Command Prompt.
 
-Run `blackbox` in a terminal for a start page, or `blackbox --help` for the command list.
-Use `blackbox status --all` to find a channel by name. The compact view shows the latest
-readings, the time since each last changed, and a trend over up to 16 frames. Each trend
-uses its own scale. A dot marks a missing value.
+Run `blackbox` in a terminal to open the dashboard. Use `blackbox --help` for the command list.
+For a single report, run `blackbox status`. It shows the latest readings, the time since each
+last changed, and a trend over up to 16 frames. Use `blackbox status --all` to see every channel.
 
 The terminal adapts to the window width. Wide sample tables split into groups that repeat
 the timestamp. Set `NO_COLOR` or use `--color never` for a monochrome terminal. Redirecting
 output keeps the full plain reports and unsplit tables. Use `--color always` to capture the
-terminal view. `decode --json` always writes plain JSON.
+terminal report. `decode --json` always writes plain JSON.
+
+## Use the dashboard
+
+Press Tab or Shift+Tab to move between views in the sidebar. On a narrow terminal,
+the current view name replaces the sidebar. The number keys still jump to each view.
+
+The dashboard reads an existing recording. If you have no samples yet, start the
+[background recorder](#record-in-the-background) or [record in the foreground](#record-in-the-foreground).
+For a recording in another directory, use `blackbox tui --data-dir .\capture`.
+
+1. Press `1` for **Overview** or `2` for **Sensors**. Use the up and down arrows to choose a
+   sensor. The graph shows up to 30 seconds from the latest session. Each graph uses its own
+   scale. When several samples share a column, the graph shows their peak. A dot marks
+   a column with no readings. Press `e` to expand the graph or restore the table.
+2. Press `/`, type part of a channel name such as `gpu`, and press Enter. Press Esc to clear
+   the filter. The equivalent report is `blackbox sensors --channel gpu`.
+3. Press Space to pause the display. Recording continues. Step through samples with the left
+   and right arrows. Hold Shift to move ten samples at a time. Press Space to resume.
+4. Press `3` for **Incidents**, newest first. Use the arrow keys to preview an incident.
+   Press `/` to search by number, class, summary, or fingerprint. For example,
+   `blackbox incidents --filter WHEA` lists matching incidents at the command line.
+   Press Enter for the evidence. If the recorder saved samples with channel names,
+   press Enter again to explore the timeline. Press Esc to go back.
+5. Press `4` for **Doctor**. Select a check to read its explanation. Press `r` to rerun the
+   checks. On **Incidents**, `r` refreshes the incident list.
+6. Press `5` for **Settings**. Each tray and update action shows the matching command.
+   Choose an action with Enter. When asked, press `y` to confirm or any other key to cancel.
+
+Press `?` for shortcuts or `q` to quit. Closing the dashboard
+leaves the recorder running. To open a particular view, use `blackbox tui --tab incidents`.
+The other tab names are `overview`, `sensors`, `doctor`, and `settings`.
+
+## Use the tray icon
+
+Run `blackbox tray` in a terminal without administrator rights. Hover over the icon in the
+Windows notification area to see the recorder service state and any update notice.
+Click the icon to open the dashboard. Right-click for **Diagnostics**, **Settings**, or
+**Quit tray**. Quitting the tray leaves the service and your sign-in setting alone.
+
+Run `blackbox tray enable` to show the icon now and at each sign-in for your Windows account.
+Run `blackbox tray disable` to remove it and turn off sign-in startup. The service starts
+with Windows independently of the tray.
 
 ## Record in the background
 
@@ -162,6 +203,10 @@ whole log, so the history from before you installed it is there too.
    Run `blackbox show 55 --channel board.` to see the motherboard readings saved with
    the incident, even after the ring has overwritten the original samples. Repeat
    `--channel` to match more names, or use `--all` for every archived channel.
+
+   To inspect every saved sample at its original resolution, run
+   `blackbox show 55 --samples --channel board.`. Use `blackbox show 55 --samples --all`
+   to print the entire timeline.
 
    An incident from before the recorder ran has no snapshot and no samples; the event log is all
    there is for it.
@@ -335,12 +380,20 @@ read it.
 
 | Command | Does |
 | --- | --- |
+| `blackbox` or `blackbox tui [--tab NAME]` | Opens the [dashboard](#use-the-dashboard) with interactive input and output. |
+| `blackbox sensors [--channel TEXT]` | Shows the latest, minimum, and maximum readings over the last 30 seconds. The filter ignores case. |
+| `blackbox tray [start]` or `blackbox tray stop` | Shows or hides the icon for this session. |
+| `blackbox tray enable` or `blackbox tray disable` | Shows or hides the icon now and sets whether it starts at sign-in. |
+| `blackbox tray status` | Reports whether the tray is running and whether it starts at sign-in. |
+| `blackbox update [check]` | Checks GitHub for a newer stable release. |
+| `blackbox update install` | Verifies a newer installer and starts setup. See [Update](install.md#update). |
+| `blackbox update policy [MODE]` | Shows the current policy or sets it to `off`, `notify`, or `auto` for this user. |
 | `blackbox run [--duration SECONDS]` | Records in the foreground until Ctrl+C or the duration ends. |
 | `blackbox status [--all]` | Shows recorder health, sample age and recent readings. Add `--all` for every source and channel. |
 | `blackbox tail [--seconds N] [--channel TEXT]... [--all] [--ages]` | Prints the samples of the last `N` seconds before the newest, 5 by default, one row each. |
 | `blackbox decode [--since DAYS] [--json]` | Decodes the WHEA errors, bug checks and unexpected restarts in the System log, oldest first, each with a search fingerprint. Without `--since` it reads the whole log. |
-| `blackbox incidents [--since DAYS]` | Lists the incidents the recorder found, oldest first: each one's time, class, count, summary and search fingerprint. Without `--since` it lists all of them. |
-| `blackbox show ID [--channel TEXT]... [--all]` | Prints the incident, evidence, system changes and samples for the last minute. Choose channels as in `tail`. |
+| `blackbox incidents [--since DAYS] [--filter TEXT]` | Lists incidents oldest first. The optional filter matches part of the number, class, summary or search fingerprint, ignoring case. |
+| `blackbox show ID [--samples] [--channel TEXT]... [--all]` | Prints the incident, evidence, system changes and samples for the last minute. Use `--samples` for just the complete saved timeline. Choose channels as in `tail`. |
 | `blackbox doctor [--all]` | Checks whether a crash or freeze will leave evidence. Add `--all` for explanations and manual fixes. |
 | `blackbox doctor --probe` | Reads live motherboard sensors once without starting a recording or changing settings. |
 | `blackbox doctor --fix [--crash-key] [--yes]` or `blackbox doctor --undo` | Applies the recommended dump settings or restores the previous values. Both need an elevated prompt. |
@@ -349,13 +402,16 @@ read it.
 | `blackbox uninstall` | Stops and removes the service and the copy, keeping the ring and log. Needs an elevated prompt. |
 | `blackbox service` | The service's entry point. The service control manager runs it; from a prompt it fails. |
 
-Every command takes `--data-dir PATH`, or reads `BLACKBOX_DATA_DIR`. Each exits 0 on success, 1
-on an error, which it prints after `error:`, and 2 on a usage mistake.
+Use `--data-dir PATH` or `BLACKBOX_DATA_DIR` to select a recording directory. Tray and update
+settings belong to your Windows account. Commands exit 0 on success, 1 on an error, and 2 on
+a usage mistake. For scripts, use an explicit command such as `blackbox status`. With redirected
+output and no arguments, `blackbox` prints usage and exits 2.
 
 ## Files
 
 | File | Holds |
 | --- | --- |
+| `%LOCALAPPDATA%\blackbox\updates` | Your update policy, cached release version, and temporary update files. |
 | `%ProgramData%\blackbox\ring.bin` | The ring: the newest 34 minutes or so of samples, in 32 MiB. |
 | `%ProgramData%\blackbox\blackbox.log` | The service's log, moved to `blackbox.log.old` once it passes 10 MiB. |
 | `%ProgramData%\blackbox\blackbox.db` | The incident database: the captured events, the incidents, a system snapshot per recorder session, 5 minutes of samples before each incident, the archived files and their analyses. |

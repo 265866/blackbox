@@ -3,6 +3,7 @@
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 use std::{env, fs, process, thread};
 
 /// Runs the built `blackbox` with `arguments`.
@@ -92,6 +93,12 @@ fn the_start_page_offers_a_short_recording_and_help_lists_real_commands() {
         assert!(help.contains(command), "{help}");
     }
     assert!(!help.contains("-worker"), "{help}");
+    let incidents = screen(&run(&["incidents", "--color=always", "--help"]));
+    assert!(incidents.contains("--filter <TEXT>"), "{incidents}");
+    assert!(
+        incidents.contains("blackbox incidents --since 7 --filter WHEA"),
+        "{incidents}"
+    );
     let plain = run(&["--color", "never", "--help"]);
     assert!(plain.status.success(), "{plain:?}");
     assert!(!stdout(&plain).contains('\x1b'), "plain help: {plain:?}");
@@ -107,6 +114,29 @@ fn the_start_page_offers_a_short_recording_and_help_lists_real_commands() {
         "an explicit directory needs a command"
     );
     assert!(!String::from_utf8_lossy(&missing.stderr).contains("-worker"));
+}
+
+#[test]
+fn dashboard_and_preferences_are_discoverable_and_safe_in_pipes() {
+    let help = stdout(&run(&["--help"]));
+    for name in ["tui", "sensors", "show <ID> --samples", "tray", "update"] {
+        assert!(help.contains(&format!("blackbox {name}")), "{help}");
+    }
+    let dashboard = run(&["tui"]);
+    assert_eq!(dashboard.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&dashboard.stderr).contains("interactive terminal"));
+    assert_eq!(dashboard.stdout, b"");
+    for args in [
+        &["tray", "unknown"][..],
+        &["update", "policy", "yes"],
+        &["tui", "--tab", "unknown"],
+    ] {
+        assert_eq!(run(args).status.code(), Some(2), "{args:?}");
+    }
+    let tray = stdout(&run(&["tray", "--help"]));
+    assert!(tray.contains("enable") && !tray.contains("host"), "{tray}");
+    let policy = stdout(&run(&["update", "policy", "--help"]));
+    assert!(policy.contains("off, notify, auto"), "{policy}");
 }
 
 #[test]
@@ -151,7 +181,27 @@ fn a_timed_run_stops_cleanly_and_its_samples_read_back() {
         "{report}"
     );
     assert!(report.contains("  sampler.interval"), "{report}");
+    let sensors = run_in(&scratch.0, &["sensors", "--channel", "SAMPLER.INTERVAL"]);
+    assert!(sensors.status.success(), "{sensors:?}");
+    let ranges = stdout(&sensors);
+    assert!(
+        ranges.contains("Minimum") && ranges.contains("Maximum"),
+        "{ranges}"
+    );
+    assert!(
+        ranges.contains("sampler.interval") && !ranges.contains("ring.commit"),
+        "{ranges}"
+    );
     assert!(!report.contains('\x1b'), "{report}");
+    assert!(!ranges.contains('\x1b'), "{ranges}");
+    let sensor_screen = screen(&run_in(
+        &scratch.0,
+        &["sensors", "--channel", "SAMPLER.INTERVAL", "--color=always"],
+    ));
+    for name in ["Latest", "Minimum", "Maximum", "sampler.interval"] {
+        assert!(sensor_screen.contains(name), "{sensor_screen}");
+    }
+    assert!(!sensor_screen.contains("ring.commit"), "{sensor_screen}");
 
     let summary = screen(&run_in(&scratch.0, &["status", "--color", "always"]));
     assert!(summary.contains("Stopped cleanly"), "{summary}");
@@ -354,10 +404,65 @@ fn save_incident_with_board_sensors(dir: &Path) -> String {
         },
     };
     let id = incidents[0];
+    let mut previous = frame.clone();
+    previous.seq = 0;
+    previous.sample.utc = last.minus(Duration::from_millis(100));
     store
-        .attach_samples(id, Some(&catalog), &[frame])
+        .attach_samples(id, Some(&catalog), &[previous, frame])
         .expect("attached");
     id.to_string()
+}
+
+#[test]
+fn incident_filters_work_with_dates_and_keep_the_plain_list_format() {
+    let scratch = ScratchDir::new("filter");
+    let id = save_incident_with_board_sensors(&scratch.0);
+    let all = run_in(&scratch.0, &["incidents"]);
+    assert!(
+        all.status.success() && stdout(&all).starts_with(&format!("#{id} ")),
+        "{all:?}"
+    );
+    for query in [id.as_str(), "ORDER_STOP", "Windows KEPT"] {
+        let matched = run_in(&scratch.0, &["incidents", "--filter", query]);
+        assert!(matched.status.success(), "{matched:?}");
+        assert_eq!(matched.stdout, all.stdout, "{query}");
+    }
+    let missing = screen(&run_in(
+        &scratch.0,
+        &["incidents", "--filter", "absent", "--color=always"],
+    ));
+    assert!(missing.contains("No incidents match"), "{missing}");
+    assert!(!missing.contains("blackbox show"), "{missing}");
+    let old = run_in(&scratch.0, &["incidents", "--filter", &id, "--since", "1"]);
+    assert!(old.status.success(), "{old:?}");
+    assert_eq!(
+        stdout(&old),
+        "No incidents match this filter in the last day.\n",
+        "{old:?}"
+    );
+    assert_eq!(
+        run(&["incidents", "--filter"]).status.code(),
+        Some(2),
+        "missing filter text"
+    );
+}
+
+#[test]
+fn samples_keep_frames_inside_one_second_without_the_incident_report() {
+    let scratch = ScratchDir::new("timeline");
+    let id = save_incident_with_board_sensors(&scratch.0);
+    let timeline = run_in(
+        &scratch.0,
+        &["show", &id, "--samples", "--channel", ARCHIVED_VRM],
+    );
+    assert!(timeline.status.success(), "{timeline:?}");
+    let text = stdout(&timeline);
+    assert!(
+        text.starts_with("time") && text.contains(ARCHIVED_VRM),
+        "{text}"
+    );
+    assert_eq!(text.matches("64.5").count(), 2, "{text}");
+    assert!(!text.contains("board.0.voltage"), "{text}");
 }
 
 #[test]

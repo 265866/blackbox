@@ -36,7 +36,37 @@ Three crates, each with one job:
 | --- | --- |
 | `blackbox_core` | The data shapes, the sampling schedule, the recorder's threads, the ring format, its writer and its recovery reader, the `status` and `tail` reports, the settings file, the CPU register decoders and the PawnIO worker's read plan and line protocol, the crash evidence decoders and fingerprints, and the incidents: the event kinds, the boot classifier, the grouping, the system snapshot and its comparison, the SMBIOS memory parser and the incident database; `doctor`'s checks and the registry changes it plans; the crash archive's scan, copies, deduplication and budget; and the reading of the debugger's `!analyze -v`. It makes no Windows calls, so every part runs in tests against stand-ins, a temporary database or temporary folders. |
 | `blackbox_win` | Every Win32 and FFI call, and the only crate allowed unsafe code: the sensor sources, the PawnIO client and its worker process, the ring file, the timers, Ctrl+C, elevation, the data directory's access rights, the service, the event log reader and subscriptions, Windows' message tables, and the registry, firmware table and drive queries the system snapshot reads, the dump and crash key settings `doctor` reads and writes, the service's state, finding and running the debugger, and the archive folder's access list and the owner checks of what it copies. It implements the traits `blackbox_core` defines. |
-| `blackbox` | The command line. It parses arguments, wires the two crates together, and runs the capture and archive threads. |
+| `blackbox` | The command line, terminal dashboard, tray actions, and update policy and verification. It wires the two crates together and runs the capture and archive threads. |
+
+### Terminal dashboard and tray
+
+With no arguments, blackbox opens the dashboard when both input and output are
+terminals. Explicit report commands keep their output suitable for scripts. The dashboard
+and `sensors` read the same 30-second window. After the first scan, a worker checks the ring
+once a second for new blocks. A change of session or a gap in the sequence forces a fresh
+scan. Pausing holds the displayed samples in memory, so the recorder can keep writing.
+Incident timelines read the samples in the database even after the ring wraps.
+
+The Windows service runs as SYSTEM. The optional tray runs in the signed-in user's session
+so it can open the dashboard in that user's terminal. `blackbox_win` owns the notification
+icon, the per-user startup entry, and the Windows calls that launch setup.
+
+### Update verification
+
+The dashboard and tray check for releases according to the user's [update policy](install.md#choose-when-to-check).
+Only notifications can use a cached version. Before installing, blackbox asks GitHub for
+the latest stable release and builds the download URLs from its version. It opens the
+installer and its parent directories without write or delete sharing, rejects links, and
+verifies the installer's Sigstore attestation.
+The signed statement must name the expected setup file and its SHA-256 digest. The verifier
+checks the transparency log, the repository identity, and the release workflow on `main`
+running on a GitHub-hosted runner.
+
+Setup needs to replace the installed executable. The updater signals the user's other
+installed dashboards and tray to close before requesting elevation. It holds the signal
+until the installer creates its mutex. New sessions check both before opening. The updater
+declines to replace a manually registered recorder. Removing the service clears the
+installer's ownership record.
 
 ### Data shapes
 
@@ -753,10 +783,10 @@ recorded before a daylight saving change keep their own hour.
 
 `EvtRender` gives named fields only as XML. roxmltree reads it: it has one dependency
 (`memchr`), refuses DTDs by default, and builds its tree without recursion, so a damaged string
-can't exhaust the stack. `--json` prints a few decoded values, which a small writer handles
-without a serialization framework; serde would need a derive macro, which trellis allows only
-after a rule change. The JSON writer prints 64-bit registers as hexadecimal text, since JSON
-readers lose digits of numbers past 2^53.
+can't exhaust the stack. The core crate's JSON writer prints the few values `decode --json`
+needs. It writes 64-bit registers as hexadecimal text because JSON readers lose digits past
+2^53. The updater uses `serde_json` in the binary crate to read GitHub's release metadata and
+the signed file list.
 
 ### SQLite through rusqlite, built in
 

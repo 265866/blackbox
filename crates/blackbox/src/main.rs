@@ -19,9 +19,13 @@ mod invocation;
 mod logging;
 mod reading;
 mod recording;
+mod sensor_window;
 mod service_setup;
 mod status_view;
 mod terminal;
+mod tray_action;
+mod tui;
+mod updates;
 
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -33,7 +37,10 @@ use terminal::{Terminal, Tone};
 fn main() -> ExitCode {
     use std::io::{IsTerminal as _, Write as _};
 
-    let arguments: Vec<OsString> = env::args_os().collect();
+    let mut arguments: Vec<OsString> = env::args_os().collect();
+    if arguments.len() == 1 && io::stdin().is_terminal() && io::stdout().is_terminal() {
+        arguments.push("tui".into());
+    }
     let terminal = Terminal::detect(&arguments);
     let invocation = match Invocation::parse(arguments) {
         Ok(invocation) => invocation,
@@ -53,6 +60,16 @@ fn main() -> ExitCode {
             )
     });
     let result = match invocation {
+        Invocation::Dashboard {
+            data_dir,
+            tab,
+            color,
+        } => tui::run(data_dir, tab, color),
+        Invocation::Sensors { data_dir, filter } => {
+            sensor_window::print(data_dir, &filter, terminal)
+        }
+        Invocation::Tray(action) => tray_action::run(action),
+        Invocation::Update(action) => action.run(),
         Invocation::Run { data_dir, duration } => recording::run(data_dir, duration),
         Invocation::Service => blackbox_win::run_service(recording::serve).map_err(|error| {
             format!(
@@ -70,14 +87,17 @@ fn main() -> ExitCode {
         Invocation::Uninstall => service_setup::uninstall(),
         Invocation::Status { data_dir, view } => reading::status(data_dir, view, terminal),
         Invocation::Decode { since, output } => decoding::decode(since, output, terminal),
-        Invocation::Incidents { data_dir, since } => {
-            incident_reading::incidents(data_dir, since, terminal)
-        }
+        Invocation::Incidents {
+            data_dir,
+            since,
+            filter,
+        } => incident_reading::incidents(data_dir, since, filter.as_deref(), terminal),
         Invocation::Show {
             data_dir,
             id,
             columns,
-        } => incident_reading::show(data_dir, id, columns, terminal),
+            samples,
+        } => incident_reading::show(data_dir, id, columns, samples, terminal),
         Invocation::Doctor { data_dir, action } => doctoring::doctor(data_dir, action, terminal),
         Invocation::Analyze { data_dir, dump } => analyzing::analyze(data_dir, &dump, terminal),
         Invocation::Tail {

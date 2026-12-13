@@ -292,6 +292,128 @@ mod tests {
     }
 
     #[test]
+    fn refresh_reads_a_bounded_window_and_matches_a_full_scan() {
+        let mut device = MemoryDevice::new(64);
+        let mut writer = RingWriter::open(&mut device, &catalog(), at(0)).expect("open");
+        let mut live = snapshot(writer.device);
+        for tick in 0..16 {
+            for index in tick * 4..tick * 4 + 4 {
+                writer.commit(&[sample(index, 1)]).expect("commit");
+            }
+            writer.device.blocks_read = 0;
+            live.refresh(writer.device).expect("refresh");
+            assert!(
+                writer.device.blocks_read <= 40,
+                "bounded reads, even across wrap"
+            );
+            let full = snapshot(writer.device);
+            assert_eq!(live.blocks_in_use(), full.blocks_in_use(), "slot count");
+            assert_eq!(live.oldest_frame(), full.oldest_frame(), "oldest frame");
+            let window = Duration::from_secs(30);
+            assert_eq!(
+                live.frames_within(window),
+                full.frames_within(window),
+                "tick {tick}"
+            );
+        }
+        writer.device.blocks_read = 0;
+        live.refresh(writer.device).expect("no new writes");
+        assert!(writer.device.blocks_read <= 40, "idle reads stay bounded");
+    }
+
+    #[test]
+    fn refresh_finds_writes_beyond_the_read_window_before_a_full_lap() {
+        let mut device = MemoryDevice::new(64);
+        let mut writer = RingWriter::open(&mut device, &catalog(), at(0)).expect("open");
+        writer.commit(&samples(0..1)).expect("commit");
+        let mut live = snapshot(writer.device);
+        for index in 1..30 {
+            writer.commit(&[sample(index, 1)]).expect("commit");
+        }
+        live.refresh(writer.device).expect("catch up");
+        assert_eq!(live.newest_frame().expect("newest").seq, 30, "all commits");
+        writer.device.blocks.push(Block::ZERO);
+        assert!(
+            matches!(
+                live.refresh(writer.device),
+                Err(RingError::SizeMismatch { .. })
+            ),
+            "invalid resize"
+        );
+        assert_eq!(live.blocks_in_use(), 30, "failed refresh kept the snapshot");
+    }
+
+    #[test]
+    fn refresh_recovers_after_a_lap_a_restart_and_a_replacement() {
+        let mut device = MemoryDevice::new(64);
+        let mut writer = RingWriter::open(&mut device, &catalog(), at(0)).expect("open");
+        writer.commit(&samples(0..1)).expect("commit");
+        let mut live = snapshot(writer.device);
+        for index in 1..60 {
+            writer.commit(&[sample(index, 1)]).expect("commit");
+        }
+        live.refresh(writer.device).expect("more than a lap");
+        assert_eq!(
+            live.oldest_frame().expect("oldest").seq,
+            15,
+            "overwritten slots"
+        );
+        assert_eq!(live.newest_frame().expect("newest").seq, 60, "latest frame");
+        writer.finish(at(60)).expect("stop");
+        live.refresh(&mut device).expect("clean stop");
+        assert_eq!(
+            live.session().expect("session").clean_stop,
+            Some(at(60)),
+            "marker"
+        );
+        let mut writer =
+            RingWriter::open(&mut device, &Catalog::default(), at(61)).expect("restart");
+        writer.commit(&samples(61..62)).expect("new session");
+        live.refresh(writer.device).expect("restart");
+        assert_eq!(
+            live.newest_frame().expect("newest").session,
+            2,
+            "new session"
+        );
+        assert_eq!(live.catalog(), Some(&Catalog::default()), "new catalog");
+        live.refresh(&mut MemoryDevice::new(64))
+            .expect("empty replacement");
+        assert_eq!(live.blocks_in_use(), 0, "no stale frames");
+        assert_eq!(live.session(), None, "no stale header");
+    }
+
+    #[test]
+    fn refresh_keeps_the_snapshot_on_read_error_and_rejects_a_torn_block() {
+        let mut device = MemoryDevice::new(64);
+        let mut writer = RingWriter::open(&mut device, &catalog(), at(0)).expect("open");
+        for index in 0..45 {
+            writer.commit(&[sample(index, 1)]).expect("commit");
+        }
+        let mut live = snapshot(writer.device);
+        writer.commit(&samples(45..46)).expect("last slot");
+        writer.commit(&samples(46..47)).expect("wrap");
+        writer.device.fail_read_at = Some(DATA_START);
+        assert!(
+            matches!(live.refresh(writer.device), Err(RingError::Io { .. })),
+            "wrap read failed"
+        );
+        assert_eq!(
+            live.newest_frame().expect("original").seq,
+            45,
+            "unchanged on error"
+        );
+        writer.device.fail_read_at = None;
+        writer.device.blocks[usize::try_from(DATA_START).expect("small")].0[80] ^= 1;
+        live.refresh(writer.device).expect("retry");
+        assert_eq!(
+            live.newest_frame().expect("whole").seq,
+            46,
+            "skip torn write"
+        );
+        assert_eq!(live.blocks_in_use(), 45, "overwritten block gone");
+    }
+
+    #[test]
     fn writes_wrap_around_and_keep_the_newest_blocks() {
         let mut device = MemoryDevice::new(usize::try_from(DATA_START).expect("small") + 4);
         let mut writer = RingWriter::open(&mut device, &catalog(), at(0)).expect("open");
