@@ -99,7 +99,7 @@ check a download.
    blackbox
    ```
 
-   Press `2` for all sensors, `3` for incidents, or `?` for shortcuts. Press `q` to quit.
+   Press Tab to move down the sidebar or Shift+Tab to move up. Press `?` for shortcuts and `q` to quit.
    For a single report, run `blackbox status`. Add `--all` for the complete channel list.
 
 4. Print the last 5 seconds:

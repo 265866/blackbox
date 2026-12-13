@@ -19,6 +19,9 @@ terminal report. `decode --json` always writes plain JSON.
 
 ## Use the dashboard
 
+Press Tab or Shift+Tab to move between views in the sidebar. On a narrow terminal,
+the current view name replaces the sidebar. The number keys still jump to each view.
+
 The dashboard reads an existing recording. If you have no samples yet, start the
 [background recorder](#record-in-the-background) or [record in the foreground](#record-in-the-foreground).
 For a recording in another directory, use `blackbox tui --data-dir .\capture`.
@@ -26,20 +29,22 @@ For a recording in another directory, use `blackbox tui --data-dir .\capture`.
 1. Press `1` for **Overview** or `2` for **Sensors**. Use the up and down arrows to choose a
    sensor. The graph shows up to 30 seconds from the latest session. Each graph uses its own
    scale. When several samples share a column, the graph shows their peak. A dot marks
-   a column with no readings.
+   a column with no readings. Press `e` to expand the graph or restore the table.
 2. Press `/`, type part of a channel name such as `gpu`, and press Enter. Press Esc to clear
    the filter. The equivalent report is `blackbox sensors --channel gpu`.
 3. Press Space to pause the display. Recording continues. Step through samples with the left
    and right arrows. Hold Shift to move ten samples at a time. Press Space to resume.
-4. Press `3` for **Incidents**, newest first. Select an incident and press Enter for the
-   evidence. If the recorder saved samples with channel names, press Enter again to explore
-   the timeline. Press Esc to go back.
+4. Press `3` for **Incidents**, newest first. Use the arrow keys to preview an incident.
+   Press `/` to search by number, class, summary, or fingerprint. For example,
+   `blackbox incidents --filter WHEA` lists matching incidents at the command line.
+   Press Enter for the evidence. If the recorder saved samples with channel names,
+   press Enter again to explore the timeline. Press Esc to go back.
 5. Press `4` for **Doctor**. Select a check to read its explanation. Press `r` to rerun the
    checks. On **Incidents**, `r` refreshes the incident list.
 6. Press `5` for **Settings**. Each tray and update action shows the matching command.
    Choose an action with Enter. When asked, press `y` to confirm or any other key to cancel.
 
-Tab and Shift+Tab switch views. Press `?` for shortcuts or `q` to quit. Closing the dashboard
+Press `?` for shortcuts or `q` to quit. Closing the dashboard
 leaves the recorder running. To open a particular view, use `blackbox tui --tab incidents`.
 The other tab names are `overview`, `sensors`, `doctor`, and `settings`.
 

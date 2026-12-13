@@ -2,6 +2,7 @@
 
 use std::cmp::Reverse;
 use std::error::Error;
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::thread::Builder;
@@ -12,7 +13,10 @@ use blackbox_core::doctor::DoctorReport;
 use blackbox_core::incidents::{Incident, IncidentReport, Store, StoreAccess};
 use blackbox_core::{Channel, TailOptions};
 use blackbox_win::LocalZone;
+use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::terminal::{self, EnterAlternateScreen};
 
 use super::screen::Screen;
 use crate::data_location::{DataLocation, DataUse};
@@ -20,7 +24,7 @@ use crate::sensor_window::{Recording, SensorWindow};
 use crate::status_view::StatusView;
 use crate::tray_action::{self, TrayAction};
 use crate::updates::{self, Outcome, Policy};
-use crate::{doctoring, reading};
+use crate::{doctoring, incident_reading, reading};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tab {
@@ -76,6 +80,8 @@ pub(super) struct Dashboard {
     incident_row: usize,
     pub(super) cursor: Option<usize>,
     pub(super) filter: String,
+    incident_filter: String,
+    pub(super) expanded: bool,
     pub(super) searching: bool,
     pub(super) help: bool,
     pub(super) notice: String,
@@ -108,6 +114,8 @@ impl Dashboard {
             incident_row: 0,
             cursor: None,
             filter: String::new(),
+            incident_filter: String::new(),
+            expanded: false,
             searching: false,
             help: false,
             notice: String::new(),
@@ -129,6 +137,7 @@ impl Dashboard {
     }
 
     fn reset_cursor(&mut self) {
+        self.expanded = false;
         self.cursor = None;
         self.filter.clear();
         self.searching = false;
@@ -176,19 +185,24 @@ impl Dashboard {
         }
     }
 
-    fn inspect(&mut self) {
+    pub(super) fn incident_rows(&self) -> Vec<&Incident> {
         let Some(Ok(rows)) = &self.incidents else {
-            return;
+            return Vec::new();
         };
-        let Some(row) = rows.get(self.selected) else {
+        rows.iter()
+            .filter(|row| self.filter.is_empty() || incident_reading::matches(row, &self.filter))
+            .collect()
+    }
+
+    fn inspect(&mut self) {
+        let Some(id) = self.incident_rows().get(self.selected).map(|row| row.id) else {
             return;
         };
         if self.loading_detail.is_some() {
             return;
         }
-        self.loading_detail = Some(row.id);
+        self.loading_detail = Some(id);
         self.incident_row = self.selected;
-        let id = row.id;
         let path = self.location.database();
         let events = self.events.clone();
         thread::spawn(move || {
@@ -220,6 +234,8 @@ impl Dashboard {
                 if self.tab == Tab::Incidents && matches!(self.page, Page::List) {
                     match result {
                         Ok(detail) => {
+                            self.incident_filter = mem::take(&mut self.filter);
+                            self.searching = false;
                             self.page = Page::Report(detail);
                             self.selected = 0;
                         }
@@ -330,7 +346,9 @@ impl Dashboard {
     }
 
     fn back(&mut self) {
-        if !self.filter.is_empty() {
+        if self.expanded {
+            self.expanded = false;
+        } else if !self.filter.is_empty() {
             self.filter.clear();
             self.selected = 0;
         } else if self.cursor.is_some() {
@@ -341,7 +359,10 @@ impl Dashboard {
                     self.page = Page::Report(detail);
                     self.selected = 0;
                 }
-                Page::Report(_) => self.selected = self.incident_row,
+                Page::Report(_) => {
+                    self.selected = self.incident_row;
+                    self.filter = mem::take(&mut self.incident_filter);
+                }
                 Page::List => self.notice.clear(),
             }
         }
@@ -428,7 +449,12 @@ impl Dashboard {
                 }
                 Char(' ') => self.pause(),
                 Enter => self.enter(),
-                Char('/') if self.window().is_some() => {
+                Char('e') if self.window().is_some() => self.expanded = !self.expanded,
+                Char('/')
+                    if self.window().is_some()
+                        || (self.tab == Tab::Incidents && matches!(self.page, Page::List)) =>
+                {
+                    self.expanded = false;
                     if self.tab == Tab::Overview {
                         self.tab = Tab::Sensors;
                     }
@@ -472,7 +498,16 @@ fn evidence(path: &Path, id: i64) -> Result<Evidence, Box<dyn Error>> {
     })
 }
 
+struct Console;
+
+impl Drop for Console {
+    fn drop(&mut self) {
+        ratatui::restore();
+    }
+}
+
 pub(crate) fn run(data_dir: Option<PathBuf>, tab: Tab, color: bool) -> Result<(), Box<dyn Error>> {
+    use ratatui::crossterm::{ExecutableCommand as _, SynchronizedUpdate as _};
     use std::io::IsTerminal as _;
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(
@@ -507,59 +542,63 @@ pub(crate) fn run(data_dir: Option<PathBuf>, tab: Tab, color: bool) -> Result<()
         );
     })?;
     let screen = Screen::new(color);
-    let mut terminal = ratatui::try_init().inspect_err(|_| ratatui::restore())?;
-    let result = (|| -> io::Result<()> {
-        let mut refresh = Instant::now();
-        let mut dirty = true;
-        loop {
-            if Instant::now() >= refresh {
-                if updates::installing() {
-                    break;
-                }
-                if (app.cursor.is_none() || app.tab == Tab::Incidents)
-                    && let Err(mpsc::TrySendError::Disconnected(())) = requests.try_send(())
-                {
-                    return Err(io::Error::other("the recording reader stopped"));
-                }
-                refresh = Instant::now() + Duration::from_secs(1);
+    terminal::enable_raw_mode()?;
+    let _console = Console;
+    io::stdout().execute(EnterAlternateScreen)?;
+    let output = BufWriter::with_capacity(128 * 1024, io::stdout());
+    let mut terminal = Terminal::new(CrosstermBackend::new(output))?;
+    let mut refresh = Instant::now();
+    let mut dirty = true;
+    loop {
+        if Instant::now() >= refresh {
+            if updates::installing() {
+                break;
             }
-            for message in inbox.try_iter() {
-                if app.receive(message) {
-                    return Ok(());
-                }
-                dirty = true;
+            if (app.cursor.is_none() || app.tab == Tab::Incidents)
+                && let Err(mpsc::TrySendError::Disconnected(())) = requests.try_send(())
+            {
+                return Err(io::Error::other("the recording reader stopped").into());
             }
-            if dirty {
-                terminal.draw(|frame| screen.render(frame, &mut app))?;
-                dirty = false;
+            refresh = Instant::now() + Duration::from_secs(1);
+        }
+        for message in inbox.try_iter() {
+            if app.receive(message) {
+                return Ok(());
             }
-            if event::poll(Duration::from_millis(60))? {
-                match event::read()? {
-                    Event::Key(key) if key.kind != KeyEventKind::Release => {
-                        let size = terminal.size()?;
-                        if size.width < 46 || size.height < 14 {
-                            if key.code == KeyCode::Char('q')
-                                || (key.code == KeyCode::Char('c')
-                                    && key.modifiers.contains(KeyModifiers::CONTROL))
-                            {
-                                break;
-                            }
-                            continue;
-                        }
-                        if app.key(key) {
+            dirty = true;
+        }
+        if dirty {
+            io::stdout().sync_update(|_| {
+                terminal
+                    .draw(|frame| screen.render(frame, &mut app))
+                    .map(|_| ())
+            })??;
+            dirty = false;
+        }
+        if event::poll(Duration::from_millis(60))? {
+            match event::read()? {
+                Event::Key(key) if key.kind != KeyEventKind::Release => {
+                    let size = terminal.size()?;
+                    if size.width < 46 || size.height < 14 {
+                        if key.code == KeyCode::Char('q')
+                            || (key.code == KeyCode::Char('c')
+                                && key.modifiers.contains(KeyModifiers::CONTROL))
+                        {
                             break;
                         }
-                        dirty = true;
+                        continue;
                     }
-                    Event::Resize(_, _) => dirty = true,
-                    _ => {}
+                    if app.key(key) {
+                        break;
+                    }
+                    dirty = true;
                 }
+                Event::Resize(_, _) => dirty = true,
+                _ => {}
             }
         }
-        Ok(())
-    })();
-    ratatui::try_restore()?;
-    Ok(result?)
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -568,7 +607,6 @@ mod tests {
         Catalog, Channel, MonoNanos, Prominence, Sample, SampleFrame, SampleReading, Unit,
         UtcMicros, WriterPresence,
     };
-    use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Cell;
 
@@ -667,6 +705,72 @@ mod tests {
         assert!(matches!(app.page, Page::Report(_)));
         press(&mut app, KeyCode::Esc);
         assert!(matches!(app.page, Page::List));
+    }
+
+    #[test]
+    fn incident_filters_survive_a_round_trip_through_the_report() {
+        let mut app = app();
+        app.tab = Tab::Incidents;
+        for c in "/WHEA".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.filter, "WHEA");
+        app.loading_detail = Some(7);
+        app.receive(Message::Evidence {
+            id: 7,
+            result: Ok(Evidence {
+                id: 7,
+                report: "Hardware error".into(),
+                samples: None,
+            }),
+        });
+        assert_eq!(app.filter, "");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.filter, "WHEA");
+    }
+
+    #[test]
+    fn an_expanded_chart_keeps_selection_and_returns_to_the_table() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::Left);
+        assert!(app.expanded);
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.expanded);
+        assert_eq!(app.cursor, Some(1));
+    }
+
+    #[test]
+    fn sidebar_uses_names_and_supports_hidden_shortcuts_and_tab_traversal() {
+        let mut app = app();
+        let color = false;
+        let screen = Screen::new(color);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        for (key, active) in [
+            (KeyCode::Tab, "Sensors"),
+            (KeyCode::BackTab, "Overview"),
+            (KeyCode::Char('2'), "Sensors"),
+        ] {
+            press(&mut app, key);
+            terminal
+                .draw(|frame| screen.render(frame, &mut app))
+                .unwrap();
+            let rail: String = terminal
+                .backend()
+                .buffer()
+                .content()
+                .as_chunks::<80>()
+                .0
+                .iter()
+                .flat_map(|row| row[..15].iter().map(Cell::symbol))
+                .collect();
+            assert!(rail.contains(&format!("▎ {active}")), "{rail}");
+            assert!(
+                rail.contains("Settings") && !rail.contains("1 Overview"),
+                "{rail}"
+            );
+        }
     }
 
     #[test]
