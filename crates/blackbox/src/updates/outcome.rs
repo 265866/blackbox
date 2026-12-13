@@ -85,6 +85,7 @@ fn message(version: &Version, running: &Version, installed: bool) -> Outcome {
 }
 
 fn run(request: Request) -> anyhow::Result<Outcome> {
+    ensure!(!Setup::running(), "blackbox setup is already running");
     let dir = Setup::directory()?;
     fs::create_dir_all(&dir)?;
     let _guard = match Setup::marker(&dir.join("checking")) {
@@ -233,10 +234,7 @@ fn handoff(
         policy::installed(),
         "the installation changed while downloading"
     );
-    let arguments = arguments(
-        blackbox_win::registry_dword(r"Software\265866\blackbox\Installer", "Recorder"),
-        &blackbox_win::service_state(),
-    )?;
+    let arguments = arguments(Setup::recorder_owner(), &blackbox_win::service_state())?;
     if cancelled(request)? {
         return Ok(Outcome::Message(String::new()));
     }

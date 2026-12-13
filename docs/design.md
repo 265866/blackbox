@@ -56,14 +56,17 @@ icon, the per-user startup entry, and the Windows calls that launch setup.
 The dashboard and tray check for releases according to the user's [update policy](install.md#choose-when-to-check).
 Only notifications can use a cached version. Before installing, blackbox asks GitHub for
 the latest stable release and builds the download URLs from its version. It opens the
-installer without write or delete sharing and verifies its Sigstore attestation.
+installer and its parent directories without write or delete sharing, rejects links, and
+verifies the installer's Sigstore attestation.
 The signed statement must name the expected setup file and its SHA-256 digest. The verifier
 checks the transparency log, the repository identity, and the release workflow on `main`
 running on a GitHub-hosted runner.
 
 Setup needs to replace the installed executable. The updater signals the user's other
-installed dashboards and tray to close before requesting elevation. It checks who installed
-the service and declines to replace a manually registered recorder.
+installed dashboards and tray to close before requesting elevation. It holds the signal
+until the installer creates its mutex. New sessions check both before opening. The updater
+declines to replace a manually registered recorder. Removing the service clears the
+installer's ownership record.
 
 ### Data shapes
 

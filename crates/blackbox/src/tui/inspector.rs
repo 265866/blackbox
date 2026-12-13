@@ -1,7 +1,7 @@
 use blackbox_core::TimeZone;
 use blackbox_core::doctor::{DoctorCheck, Verdict};
 use blackbox_core::incidents::{Incident, Span as Age};
-use blackbox_win::Tray;
+use blackbox_win::{FileAccess, Tray};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Style, Stylize as _};
@@ -10,6 +10,7 @@ use ratatui::widgets::{Block, Padding, Paragraph, Wrap};
 
 use super::dashboard::{Dashboard, Evidence, Page, Setting};
 use super::screen::{self, Screen};
+use crate::data_location::DataLocation;
 use crate::tray_action::{self, TrayAction};
 use crate::{reading, updates};
 
@@ -17,6 +18,24 @@ struct Inspector {
     list: Rect,
     detail: Rect,
     command: Rect,
+}
+
+fn hint(location: &DataLocation, action: &str, width: u16) -> String {
+    if location.file_access() == FileAccess::Protected {
+        return format!("blackbox {action}");
+    }
+    let dir = location.dir().to_str().unwrap_or_default();
+    let command = format!(r#"blackbox --data-dir "{dir}" {action}"#);
+    if dir.is_empty()
+        || dir.ends_with('\\')
+        || !dir
+            .chars()
+            .all(|c| c.is_alphanumeric() || r" .:\/_-'()".contains(c))
+        || Line::raw(&command).width() > usize::from(width)
+    {
+        return format!("Use --data-dir with {action}");
+    }
+    command
 }
 
 impl Screen {
@@ -111,7 +130,7 @@ impl Screen {
             ]);
             self.choice(frame, screen::row(list, y), line, i == selected);
         }
-        self.preview(frame, &view, incident, zone);
+        self.preview(frame, &view, incident, zone, &app.location);
         app.selected = selected;
     }
 
@@ -121,6 +140,7 @@ impl Screen {
         view: &Inspector,
         incident: &Incident,
         zone: &dyn TimeZone,
+        location: &DataLocation,
     ) {
         let mut lines = vec![
             Line::from(vec![
@@ -158,7 +178,14 @@ impl Screen {
         }
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), view.detail);
         frame.render_widget(
-            Line::styled(format!("blackbox show {}", incident.id), self.quiet),
+            Line::styled(
+                hint(
+                    location,
+                    &format!("show {}", incident.id),
+                    view.command.width,
+                ),
+                self.quiet,
+            ),
             view.command,
         );
     }
@@ -247,7 +274,7 @@ impl Screen {
             ]);
             self.choice(frame, screen::row(list, y), line, i == app.selected);
         }
-        self.doctor_detail(frame, &view, check);
+        self.doctor_detail(frame, &view, check, &app.location);
     }
 
     fn verdict(&self, verdict: Verdict) -> Style {
@@ -258,7 +285,13 @@ impl Screen {
         }
     }
 
-    fn doctor_detail(&self, frame: &mut Frame<'_>, view: &Inspector, check: &DoctorCheck) {
+    fn doctor_detail(
+        &self,
+        frame: &mut Frame<'_>,
+        view: &Inspector,
+        check: &DoctorCheck,
+        location: &DataLocation,
+    ) {
         let mut lines = Vec::new();
         if view.detail.height >= 8 {
             lines.push(Line::styled(check.name, self.accent));
@@ -271,7 +304,7 @@ impl Screen {
         let explanation = Paragraph::new(lines).wrap(Wrap { trim: true });
         let used = explanation.line_count(view.detail.width);
         frame.render_widget(explanation, view.detail);
-        let mut command = "blackbox doctor --all";
+        let command = hint(location, "doctor --all", view.command.width);
         if let Some(fix) = &check.fix {
             let fix = Paragraph::new(vec![
                 Line::styled("Suggested fix", self.accent),
@@ -286,8 +319,6 @@ impl Screen {
                 ])
                 .areas(view.detail);
                 frame.render_widget(fix, area);
-            } else {
-                command = "Full fix   blackbox doctor --all";
             }
         }
         frame.render_widget(Line::styled(command, self.quiet), view.command);
@@ -373,6 +404,28 @@ mod tests {
     use ratatui::{Frame, Terminal};
 
     use super::{Evidence, Screen};
+    use crate::data_location::{DataLocation, DataUse};
+
+    #[test]
+    fn recording_hints_preserve_explicit_paths_and_never_offer_a_truncated_command() {
+        let location =
+            DataLocation::resolve(Some(r".\user's capture".into()), DataUse::Read).unwrap();
+        assert_eq!(
+            super::hint(&location, "show 7", 80),
+            r#"blackbox --data-dir ".\user's capture" show 7"#
+        );
+        assert_eq!(
+            super::hint(&location, "show 7", 32),
+            "Use --data-dir with show 7"
+        );
+        for path in [r".\$HOME", r"%TEMP%", r".\capture\", r".\a`b"] {
+            let dir = DataLocation::resolve(Some(path.into()), DataUse::Read).unwrap();
+            assert_eq!(
+                super::hint(&dir, "show 7", 80),
+                "Use --data-dir with show 7"
+            );
+        }
+    }
 
     fn draw([width, height]: [u16; 2], render: impl FnOnce(&Screen, &mut Frame<'_>)) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -418,7 +471,8 @@ mod tests {
         let render = |screen: &Screen, frame: &mut Frame<'_>| {
             let area = frame.area();
             let view = screen.inspector(frame, area);
-            screen.doctor_detail(frame, &view, &check);
+            let location = DataLocation::resolve(None, DataUse::Read).unwrap();
+            screen.doctor_detail(frame, &view, &check, &location);
         };
         let wide = draw([110, 24], render);
         assert!(wide.contains("service stopped"), "{wide}");

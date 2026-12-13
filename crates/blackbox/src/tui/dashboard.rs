@@ -71,7 +71,7 @@ enum Message {
 pub(super) struct Dashboard {
     pub(super) tab: Tab,
     pub(super) page: Page,
-    location: DataLocation,
+    pub(super) location: DataLocation,
     pub(super) zone: Option<LocalZone>,
     pub(super) live: Option<Result<Recording, String>>,
     pub(super) incidents: Option<Result<Vec<Incident>, String>>,

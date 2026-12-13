@@ -14,17 +14,17 @@ pub(crate) fn session() -> io::Result<Option<File>> {
     if !policy::installed() {
         return Ok(None);
     }
-    let Ok(dir) = Setup::directory() else {
-        return Ok(None);
-    };
-    let lease = fs::create_dir_all(&dir)
-        .and_then(|()| Setup::marker(&dir.join(format!("session-{}", process::id()))));
-    if closing(&dir) {
+    let dir = Setup::directory().ok();
+    let lease = dir.as_ref().and_then(|dir| {
+        fs::create_dir_all(dir).ok()?;
+        Setup::marker(&dir.join(format!("session-{}", process::id()))).ok()
+    });
+    if dir.as_deref().is_some_and(closing) || Setup::running() {
         return Err(io::Error::other(
             "blackbox is updating. Reopen it after setup finishes",
         ));
     }
-    Ok(lease.ok())
+    Ok(lease)
 }
 
 fn closing(dir: &Path) -> bool {

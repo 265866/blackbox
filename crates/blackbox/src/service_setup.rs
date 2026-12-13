@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{env, fs, process, thread};
 
-use blackbox_win::Elevation;
+use blackbox_win::{Elevation, Setup};
 
 use crate::data_location::DataLocation;
 
@@ -59,6 +59,7 @@ pub(crate) fn uninstall() -> Result<(), Box<dyn Error>> {
     require_elevation("uninstall")?;
     let had_service = blackbox_win::uninstall_service()
         .map_err(|error| service_failure("removing the service", &error))?;
+    Setup::forget_recorder()?;
     blackbox_win::unregister_event_source()?;
     let dir = blackbox_win::program_files_dir()?;
     let removal = remove_installed(&dir)?;
