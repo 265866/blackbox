@@ -4,10 +4,12 @@ use std::ops::Range;
 use crate::ring::block::Block;
 use crate::ring::block_device::BlockDevice;
 
-/// A ring device in memory, for tests, that can fail its writes on request.
+/// A ring device in memory, for tests, that can fail its reads and writes on request.
 #[derive(Debug)]
 pub(crate) struct MemoryDevice {
     pub(crate) blocks: Vec<Block>,
+    pub(crate) blocks_read: usize,
+    pub(crate) fail_read_at: Option<u64>,
     pub(crate) fail_writes: bool,
     pub(crate) writes: Vec<WriteCall>,
 }
@@ -24,6 +26,8 @@ impl MemoryDevice {
     pub(crate) fn new(len: usize) -> Self {
         Self {
             blocks: vec![Block::ZERO; len],
+            blocks_read: 0,
+            fail_read_at: None,
             fail_writes: false,
             writes: Vec::new(),
         }
@@ -45,7 +49,11 @@ impl BlockDevice for MemoryDevice {
     }
 
     fn read(&mut self, first: u64, blocks: &mut [Block]) -> io::Result<()> {
+        if self.fail_read_at == Some(first) {
+            return Err(io::Error::other("the test device refuses this read"));
+        }
         let range = self.range(first, blocks.len())?;
+        self.blocks_read += blocks.len();
         blocks.clone_from_slice(&self.blocks[range]);
         Ok(())
     }
