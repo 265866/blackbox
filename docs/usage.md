@@ -140,8 +140,24 @@ of what a crash needs to leave evidence. It needs no elevation and changes nothi
    [y/N]`. Add `--yes` to skip the question. Add `--crash-key` to also turn on the default crash
    key, right Ctrl + Scroll Lock twice, for USB and PS/2 keyboards, when no crash key is
    configured. It changes only the dump type, the number of small dumps kept,
-   `AlwaysKeepMemoryDump`, the dedicated dump file and, with `--crash-key`, `CrashOnCtrlScroll`,
-   and deletes nothing.
+   `AlwaysKeepMemoryDump`, the dedicated dump file and, with `--crash-key`, the crash key values
+   below, and deletes nothing.
+
+   To choose the crash key, name a combination after `--crash-key`: one or more keys to hold,
+   then the key to press twice, joined by `+`:
+
+   ```powershell
+   blackbox doctor --fix --crash-key right-ctrl+backspace
+   ```
+
+   The keys to hold are `right-shift`, `right-ctrl`, `right-alt`, `left-shift`, `left-ctrl` and
+   `left-alt`; with more than one, holding any of them works. The key pressed twice is named as
+   the Crash key check names it, ignoring case, spaces, `-` and `_`, such as `scroll-lock`,
+   `backspace`, `f12`, `page-down` or `sysrq`; it can't be one of the keys to hold. A named
+   combination replaces whatever the USB and PS/2 keyboard drivers have: it sets `Dump1Keys` and
+   `Dump2Key` under their `crashdump` keys, and sets `CrashOnCtrlScroll` to 0 where it is on,
+   since Microsoft says a custom combination needs it 0 or absent. The Hyper-V keyboard is left
+   alone.
 
    When the page file can't hold a dump of all of memory, `--fix` sets a dedicated dump file,
    `DedicatedDump.sys` at the root of the dump's drive, as large as memory plus 257 MiB. Windows
@@ -169,6 +185,8 @@ restart to free its space.
 | Debugger for dump analysis | The WinDbg app, which provides `cdb.exe`, is installed from the Store or with `winget install Microsoft.WinDbg`. |
 | PawnIO CPU sensors | From an elevated prompt, the PawnIO driver is installed and a worker loads its module and lists the CPU channels it reads. Without elevation, the driver being installed is enough, since an elevated recorder, such as the service, can use it. `pawnio = off` in `blackbox.conf` is `OK` too. PawnIO is optional, so a missing driver warns, with the install command; an invalid `blackbox.conf` warns, and so does a processor it has nothing to read on, such as an AMD processor older than Zen; a driver that fails is `FAIL`. See [CPU registers through PawnIO](#cpu-registers-through-pawnio). |
 | Free space for MEMORY.DMP | The dump's volume has room for the dump at the next boot: memory plus 257 MiB for a kernel, automatic, complete or active dump. |
+
+`blackbox status` shows the crash key on one line too, worded as the Crash key check words it.
 
 A crash key works from the restart after it was set. A PS/2 keyboard works in more freezes than
 a USB one, since its driver runs at a higher interrupt level, and no keyboard works in a freeze
@@ -399,14 +417,14 @@ read it.
 | `blackbox update install` | Verifies a newer installer and starts setup. See [Update](install.md#update). |
 | `blackbox update policy [MODE]` | Shows the current policy or sets it to `off`, `notify`, or `auto` for this user. |
 | `blackbox run [--duration SECONDS]` | Records in the foreground until Ctrl+C or the duration ends. |
-| `blackbox status [--all]` | Shows recorder health, sample age and recent readings. Add `--all` for every source and channel. |
+| `blackbox status [--all]` | Shows recorder health, sample age, the crash key and recent readings. Add `--all` for every source and channel. |
 | `blackbox tail [--seconds N] [--channel TEXT]... [--all] [--ages]` | Prints the samples of the last `N` seconds before the newest, 5 by default, one row each. |
 | `blackbox decode [--since DAYS] [--json]` | Decodes the WHEA errors, bug checks and unexpected restarts in the System log, oldest first, each with a search fingerprint. Without `--since` it reads the whole log. |
 | `blackbox incidents [--since DAYS] [--filter TEXT]` | Lists incidents oldest first. The optional filter matches part of the number, class, summary or search fingerprint, ignoring case. |
 | `blackbox show ID [--samples] [--channel TEXT]... [--all]` | Prints the incident, evidence, system changes and samples for the last minute. Use `--samples` for just the complete saved timeline. Choose channels as in `tail`. |
 | `blackbox doctor [--all]` | Checks whether a crash or freeze will leave evidence. Add `--all` for explanations and manual fixes. |
 | `blackbox doctor --probe` | Reads live motherboard sensors once without starting a recording or changing settings. |
-| `blackbox doctor --fix [--crash-key] [--yes]` or `blackbox doctor --undo` | Applies the recommended dump settings or restores the previous values. Both need an elevated prompt. |
+| `blackbox doctor --fix [--crash-key [COMBO]] [--yes]` or `blackbox doctor --undo` | Applies the recommended dump settings, and with `--crash-key` the default crash key or the combination `COMBO` names, such as `right-ctrl+backspace`, or restores the previous values. Both need an elevated prompt. |
 | `blackbox analyze DUMP` | Runs the debugger's `!analyze -v` on a dump and prints the bug check, failure bucket, faulting module and version, process and stack. Needs WinDbg. |
 | `blackbox install` | Copies the program to `%ProgramFiles%\blackbox`, registers that copy as the service and starts it. Needs an elevated prompt. |
 | `blackbox uninstall` | Stops and removes the service and the copy, keeping the ring and log. Needs an elevated prompt. |

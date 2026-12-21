@@ -290,21 +290,31 @@ fn fix(
     let changes = RegistryChange::plan(&inputs, crash_key);
     let mut out = io::stdout().lock();
     if changes.is_empty() {
+        let crash_key = match crash_key {
+            CrashKeyFix::Leave => String::new(),
+            CrashKeyFix::EnableDefault => ", and a crash key is configured".to_owned(),
+            CrashKeyFix::Set(combination) => format!(
+                ", and the installed USB and PS/2 keyboard drivers already have {combination} \
+                 as the crash key"
+            ),
+        };
         writeln!(
             out,
             "Nothing to change: the dump type, room for the dump, small dump count and \
-             AlwaysKeepMemoryDump are as recommended{}.",
-            if crash_key == CrashKeyFix::EnableDefault {
-                ", and a crash key is configured"
-            } else {
-                ""
-            }
+             AlwaysKeepMemoryDump are as recommended{crash_key}."
         )?;
         return Ok(());
     }
     writeln!(out, "doctor --fix will set these registry values:")?;
     for change in &changes {
         writeln!(out, "  {change}")?;
+    }
+    if let CrashKeyFix::Set(combination) = crash_key {
+        writeln!(
+            out,
+            "The crash key on the installed keyboard drivers becomes: {}.",
+            combination.crash_key()
+        )?;
     }
     if let Some(size) = changes.iter().find_map(|change| match change.new {
         RegistryData::Dword(mib) if change.value == "DumpFileSize" => Some(mib),

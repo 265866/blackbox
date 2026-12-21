@@ -181,6 +181,11 @@ fn a_timed_run_stops_cleanly_and_its_samples_read_back() {
         "{report}"
     );
     assert!(report.contains("  sampler.interval"), "{report}");
+    let crash_key: Vec<&str> = report
+        .lines()
+        .filter(|line| line.starts_with("Crash key:      "))
+        .collect();
+    assert_eq!(crash_key.len(), 1, "one crash key line: {report}");
     let sensors = run_in(&scratch.0, &["sensors", "--channel", "SAMPLER.INTERVAL"]);
     assert!(sensors.status.success(), "{sensors:?}");
     let ranges = stdout(&sensors);
@@ -205,6 +210,7 @@ fn a_timed_run_stops_cleanly_and_its_samples_read_back() {
 
     let summary = screen(&run_in(&scratch.0, &["status", "--color", "always"]));
     assert!(summary.contains("Stopped cleanly"), "{summary}");
+    assert!(summary.contains("\n  Crash key  "), "{summary}");
     assert!(summary.contains("sampler interval"), "{summary}");
     assert!(summary.contains("blackbox status --all"), "{summary}");
     assert!(summary.contains("--data-dir"), "{summary}");

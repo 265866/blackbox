@@ -45,8 +45,8 @@ impl UndoRecord {
     /// Returns the first line that isn't the header or an entry for a value `doctor --fix` sets:
     /// `CrashDumpEnabled`, `MinidumpsCount`, `AlwaysKeepMemoryDump` or `DumpFileSize` under
     /// `CrashControl`, `DedicatedDumpFile` there as `-` alone, since `--fix` sets it only when it
-    /// isn't set, or `CrashOnCtrlScroll` under the USB or PS/2 keyboard driver's `Parameters`, so
-    /// `--undo` touches nothing else.
+    /// isn't set, `CrashOnCtrlScroll` under the USB or PS/2 keyboard driver's `Parameters`, or
+    /// `Dump1Keys` or `Dump2Key` under its `crashdump`, so `--undo` touches nothing else.
     pub fn parse(text: &str) -> Result<Self, UndoRecordError> {
         let mut entries = Vec::new();
         for (index, line) in text.lines().enumerate() {
@@ -77,10 +77,11 @@ impl UndoRecord {
                 .contains(value);
             let dedicated =
                 *key == CRASH_CONTROL_KEY && *value == "DedicatedDumpFile" && *previous == "-";
-            let crash_key = *value == "CrashOnCtrlScroll"
-                && [KeyboardDriver::Kbdhid, KeyboardDriver::I8042prt]
-                    .iter()
-                    .any(|driver| *key == driver.parameters_key());
+            let fixed = [KeyboardDriver::Kbdhid, KeyboardDriver::I8042prt];
+            let crash_key = (*value == "CrashOnCtrlScroll"
+                && fixed.iter().any(|driver| *key == driver.parameters_key()))
+                || (["Dump1Keys", "Dump2Key"].contains(value)
+                    && fixed.iter().any(|driver| *key == driver.crashdump_key()));
             if !crash_control && !crash_key && !dedicated {
                 return Err(error());
             }
@@ -192,14 +193,18 @@ mod tests {
             "blackbox doctor undo 1\n{CRASH_CONTROL_KEY}\tCrashDumpEnabled\t3\n\
              {CRASH_CONTROL_KEY}\tDumpFileSize\t4096\n\
              {CRASH_CONTROL_KEY}\tDedicatedDumpFile\t-\n\
-             SYSTEM\\CurrentControlSet\\Services\\i8042prt\\Parameters\tCrashOnCtrlScroll\t-\n"
+             SYSTEM\\CurrentControlSet\\Services\\i8042prt\\Parameters\tCrashOnCtrlScroll\t-\n\
+             SYSTEM\\CurrentControlSet\\Services\\kbdhid\\crashdump\tDump1Keys\t2\n\
+             SYSTEM\\CurrentControlSet\\Services\\kbdhid\\crashdump\tDump2Key\t15\n\
+             SYSTEM\\CurrentControlSet\\Services\\i8042prt\\crashdump\tDump1Keys\t-\n\
+             SYSTEM\\CurrentControlSet\\Services\\i8042prt\\crashdump\tDump2Key\t-\n"
         );
         assert_eq!(
             UndoRecord::parse(&accepted)
                 .expect("both kinds")
                 .entries
                 .len(),
-            4,
+            8,
             "{accepted}"
         );
         for line in [
@@ -208,6 +213,12 @@ mod tests {
             "SYSTEM\\CurrentControlSet\\Services\\hyperkbd\\Parameters\tCrashOnCtrlScroll\t1"
                 .to_owned(),
             "SYSTEM\\CurrentControlSet\\Services\\kbdhid\\Parameters\tStart\t4".to_owned(),
+            "SYSTEM\\CurrentControlSet\\Services\\hyperkbd\\crashdump\tDump1Keys\t2".to_owned(),
+            "SYSTEM\\CurrentControlSet\\Services\\kbdhid\\Parameters\tDump1Keys\t2".to_owned(),
+            "SYSTEM\\CurrentControlSet\\Services\\kbdhid\\crashdump\tCrashOnCtrlScroll\t1"
+                .to_owned(),
+            "SYSTEM\\CurrentControlSet\\Services\\kbdhid\\crashdump\tDump2Key\ttwo".to_owned(),
+            "SYSTEM\\CurrentControlSet\\Services\\kbdhid\\crashdump\tDumpFile\t1".to_owned(),
             "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\tCrashDumpEnabled\t1".to_owned(),
         ] {
             assert!(
