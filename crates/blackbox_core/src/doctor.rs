@@ -18,7 +18,10 @@ mod undo_record;
 #[cfg(test)]
 mod tests;
 
-pub use crash_key::{CrashKey, CrashKeySetting, KeyboardCrashSettings};
+pub use crash_key::{
+    CrashCombination, CrashCombinationError, CrashKey, CrashKeySetting, CrashKeySummary,
+    KeyboardCrashSettings,
+};
 pub use doctor_check::{DoctorCheck, Verdict};
 pub use doctor_report::{DoctorInputs, DoctorReport, RECOMMENDED_MINIDUMPS};
 pub use dump_room::DEDICATED_DUMP_NAME;

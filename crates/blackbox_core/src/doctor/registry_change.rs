@@ -1,6 +1,6 @@
 use std::fmt::{self, Display, Formatter};
 
-use crate::doctor::crash_key::CrashKeySetting;
+use crate::doctor::crash_key::{CrashCombination, CrashKeySetting, KeyboardCrashSettings};
 use crate::doctor::doctor_report::{DoctorInputs, DoctorReport};
 use crate::doctor::keyboard_driver::KeyboardDriver;
 
@@ -55,6 +55,10 @@ pub enum CrashKeyFix {
     /// Set `CrashOnCtrlScroll` 1 for the USB and PS/2 keyboard drivers when no driver has a
     /// crash key configured, working or not.
     EnableDefault,
+    /// Set `crashdump`'s `Dump1Keys` and `Dump2Key` to the combination for the USB and PS/2
+    /// keyboard drivers, in place of whatever they have, and `CrashOnCtrlScroll` to 0 where it
+    /// is set, since Microsoft says a custom combination needs it 0 or absent.
+    Set(CrashCombination),
 }
 
 impl RegistryChange {
@@ -70,8 +74,8 @@ impl RegistryChange {
     }
 
     /// The changes `doctor --fix` makes for what `inputs` found: the changes each of
-    /// [`DoctorReport::of`]'s checks carries, and with [`CrashKeyFix::EnableDefault`] the
-    /// default crash key. Nothing else, and never a deletion.
+    /// [`DoctorReport::of`]'s checks carries, and the crash key `crash_key` asks for. Nothing
+    /// else, and never a deletion.
     #[must_use]
     pub fn plan(inputs: &DoctorInputs, crash_key: CrashKeyFix) -> Vec<Self> {
         let mut changes: Vec<Self> = DoctorReport::of(inputs)
@@ -83,22 +87,60 @@ impl RegistryChange {
             .keyboards
             .iter()
             .any(|keyboard| keyboard.setting() != CrashKeySetting::Off);
-        if crash_key == CrashKeyFix::EnableDefault && !configured {
-            for keyboard in &inputs.keyboards {
-                if keyboard.installed
-                    && matches!(
-                        keyboard.driver,
-                        KeyboardDriver::Kbdhid | KeyboardDriver::I8042prt
-                    )
-                {
-                    changes.push(Self::dword(
-                        &keyboard.driver.parameters_key(),
-                        "CrashOnCtrlScroll",
-                        keyboard.crash_on_ctrl_scroll,
-                        1,
-                    ));
+        let fixed = inputs.keyboards.iter().filter(|keyboard| {
+            keyboard.installed
+                && matches!(
+                    keyboard.driver,
+                    KeyboardDriver::Kbdhid | KeyboardDriver::I8042prt
+                )
+        });
+        match crash_key {
+            CrashKeyFix::Leave => {}
+            CrashKeyFix::EnableDefault => {
+                if !configured {
+                    changes.extend(fixed.map(|keyboard| {
+                        Self::dword(
+                            &keyboard.driver.parameters_key(),
+                            "CrashOnCtrlScroll",
+                            keyboard.crash_on_ctrl_scroll,
+                            1,
+                        )
+                    }));
                 }
             }
+            CrashKeyFix::Set(combination) => {
+                for keyboard in fixed {
+                    changes.extend(Self::combination(keyboard, combination));
+                }
+            }
+        }
+        changes
+    }
+
+    /// The changes that make `keyboard`'s crash key `combination`: `Dump1Keys` and `Dump2Key`
+    /// first, then `CrashOnCtrlScroll` 0, so a write that fails part way leaves the old key
+    /// working. A value that already holds what it should is left alone.
+    fn combination(keyboard: &KeyboardCrashSettings, combination: CrashCombination) -> Vec<Self> {
+        let crashdump = keyboard.driver.crashdump_key();
+        let mut changes = Vec::new();
+        for (value, previous, new) in [
+            ("Dump1Keys", keyboard.dump1_keys, combination.dump1_keys()),
+            ("Dump2Key", keyboard.dump2_key, combination.dump2_key()),
+        ] {
+            if previous != Some(new) {
+                changes.push(Self::dword(&crashdump, value, previous, new));
+            }
+        }
+        if keyboard
+            .crash_on_ctrl_scroll
+            .is_some_and(|value| value != 0)
+        {
+            changes.push(Self::dword(
+                &keyboard.driver.parameters_key(),
+                "CrashOnCtrlScroll",
+                keyboard.crash_on_ctrl_scroll,
+                0,
+            ));
         }
         changes
     }
@@ -125,7 +167,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{CrashKeyFix, RegistryChange};
-    use crate::doctor::crash_key::KeyboardCrashSettings;
+    use crate::doctor::crash_key::{CrashCombination, KeyboardCrashSettings};
     use crate::doctor::doctor_report::DoctorInputs;
     use crate::doctor::dump_settings::DumpSettings;
     use crate::doctor::keyboard_driver::KeyboardDriver;
@@ -290,6 +332,101 @@ mod tests {
         assert!(
             RegistryChange::plan(&inputs(dump, configured), CrashKeyFix::EnableDefault).is_empty(),
             "a custom combination is kept"
+        );
+    }
+
+    fn recommended() -> DumpSettings {
+        DumpSettings {
+            minidumps_count: Some(50),
+            always_keep_memory_dump: Some(1),
+            ..DumpSettings::default()
+        }
+    }
+
+    fn set(text: &str) -> CrashKeyFix {
+        CrashKeyFix::Set(
+            text.parse::<CrashCombination>()
+                .expect("a valid combination"),
+        )
+    }
+
+    #[test]
+    fn a_named_combination_replaces_this_machines_custom_one() {
+        let this_machine = vec![
+            KeyboardCrashSettings {
+                dump1_keys: Some(2),
+                dump2_key: Some(0x0f),
+                ..keyboard(KeyboardDriver::Kbdhid, None)
+            },
+            keyboard(KeyboardDriver::I8042prt, None),
+            keyboard(KeyboardDriver::Hyperkbd, None),
+        ];
+        let changes =
+            RegistryChange::plan(&inputs(recommended(), this_machine), set("right-ctrl+f12"));
+        assert_eq!(
+            changes.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            vec![
+                r"HKLM\SYSTEM\CurrentControlSet\Services\kbdhid\crashdump\Dump2Key: 15 -> 123 (REG_DWORD)",
+                r"HKLM\SYSTEM\CurrentControlSet\Services\i8042prt\crashdump\Dump1Keys: not set -> 2 (REG_DWORD)",
+                r"HKLM\SYSTEM\CurrentControlSet\Services\i8042prt\crashdump\Dump2Key: not set -> 123 (REG_DWORD)",
+            ],
+            "Dump1Keys 2 stays on kbdhid, and Hyper-V's keyboard is left alone"
+        );
+    }
+
+    #[test]
+    fn a_named_combination_turns_off_crash_on_ctrl_scroll_and_skips_what_holds() {
+        let keyboards = vec![
+            keyboard(KeyboardDriver::Kbdhid, Some(1)),
+            KeyboardCrashSettings {
+                dump1_keys: Some(2),
+                dump2_key: Some(125),
+                ..keyboard(KeyboardDriver::I8042prt, Some(0))
+            },
+            KeyboardCrashSettings {
+                installed: false,
+                ..keyboard(KeyboardDriver::Hyperkbd, Some(1))
+            },
+        ];
+        let changes = RegistryChange::plan(
+            &inputs(recommended(), keyboards),
+            set("right-ctrl+scroll-lock"),
+        );
+        assert_eq!(
+            values(&changes),
+            vec![
+                "Dump1Keys None -> 2",
+                "Dump2Key None -> 125",
+                "CrashOnCtrlScroll Some(1) -> 0",
+            ],
+            "kbdhid gets the default as crashdump values; i8042prt has them already"
+        );
+        assert_eq!(
+            changes[2].key, r"SYSTEM\CurrentControlSet\Services\kbdhid\Parameters",
+            "CrashOnCtrlScroll last"
+        );
+    }
+
+    #[test]
+    fn a_named_combination_skips_drivers_that_arent_installed() {
+        let keyboards = vec![
+            KeyboardCrashSettings {
+                installed: false,
+                ..keyboard(KeyboardDriver::I8042prt, None)
+            },
+            KeyboardCrashSettings {
+                dump1_keys: Some(2),
+                dump2_key: Some(0x0f),
+                ..keyboard(KeyboardDriver::Kbdhid, None)
+            },
+        ];
+        assert!(
+            RegistryChange::plan(
+                &inputs(recommended(), keyboards),
+                set("right-ctrl+backspace")
+            )
+            .is_empty(),
+            "kbdhid has it already and i8042prt isn't installed"
         );
     }
 }

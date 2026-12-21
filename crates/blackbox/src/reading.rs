@@ -3,6 +3,7 @@ use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use blackbox_core::doctor::CrashKeySummary;
 use blackbox_core::{
     AgeDisplay, RingSnapshot, StatusReport, SystemClock, TailColumns, TailOptions, TailTable,
     TimeZone, UtcOffset,
@@ -13,8 +14,8 @@ use crate::data_location::{DataLocation, DataUse};
 use crate::status_view::StatusView;
 use crate::terminal::Terminal;
 
-/// `blackbox status`: where the ring is, whether a recorder writes it, how fresh it is, and
-/// what each source found.
+/// `blackbox status`: where the ring is, whether a recorder writes it, how fresh it is, the
+/// crash key, and what each source found.
 pub(crate) fn status(
     data_dir: Option<PathBuf>,
     view: StatusView,
@@ -27,12 +28,14 @@ pub(crate) fn status(
     let path = location.ring();
     let snapshot = read(&location)?;
     let zone = LocalZone::current();
+    let crash_key = CrashKeySummary::of(&blackbox_win::keyboard_crash_settings());
     let report = StatusReport {
         ring_path: &path,
         snapshot: &snapshot,
         writer: RingFile::writer_presence(&path)?,
         now: SystemClock::start().utc(),
         zone: local_zone(zone.as_ref()),
+        crash_key: &crash_key,
     };
     let mut out = io::stdout().lock();
     if let Some(terminal) = terminal {

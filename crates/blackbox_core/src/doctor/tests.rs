@@ -432,6 +432,27 @@ fn the_crash_key_check_reads_every_driver() {
         Verdict::Warn,
         "a half-set kbdhid combination beside a working one"
     );
+    let mut caveat = this_machine();
+    caveat.keyboards[0].crash_on_ctrl_scroll = Some(1);
+    let mut broken = this_machine();
+    broken.keyboards[0].dump2_key = None;
+    for (inputs, why) in [
+        (
+            &caveat,
+            "a working custom combination beside CrashOnCtrlScroll",
+        ),
+        (&broken, "a half-set combination and nothing working"),
+    ] {
+        let report = DoctorReport::of(inputs);
+        let check = find(&report, name);
+        assert_eq!(check.verdict, Verdict::Warn, "{why}: {check:?}");
+        let fix = check.fix.as_deref().unwrap_or_default();
+        assert!(
+            fix.starts_with("`blackbox doctor --fix --crash-key <COMBO>`, naming the combination")
+                && fix.contains("sets CrashOnCtrlScroll to 0"),
+            "{why}: {fix}"
+        );
+    }
 }
 
 #[test]

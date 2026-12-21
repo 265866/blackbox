@@ -2,6 +2,7 @@ use std::fmt::{self, Display, Formatter};
 use std::path::Path;
 use std::time::Duration;
 
+use crate::doctor::CrashKeySummary;
 use crate::ring::{RingSnapshot, SessionEnd};
 use crate::sample::SampleFrame;
 use crate::source::SourceState;
@@ -9,7 +10,7 @@ use crate::time_zone::TimeZone;
 use crate::utc_micros::UtcMicros;
 
 /// What `blackbox status` prints: where the ring is, whether a recorder writes it, how fresh
-/// its newest sample is, how the last session ended, and what each source found.
+/// its newest sample is, how the last session ended, the crash key, and what each source found.
 #[derive(Debug)]
 pub struct StatusReport<'report> {
     /// The ring file.
@@ -22,6 +23,8 @@ pub struct StatusReport<'report> {
     pub now: UtcMicros,
     /// The clock times are shown on.
     pub zone: &'report dyn TimeZone,
+    /// The keyboard drivers' crash key, as `doctor`'s Crash key check reads it.
+    pub crash_key: &'report CrashKeySummary,
 }
 
 /// Whether a recorder has the ring open for writing.
@@ -73,6 +76,7 @@ impl Display for StatusReport<'_> {
         }
         self.write_history(f, newest.as_ref())?;
         self.write_previous(f)?;
+        writeln!(f, "Crash key:      {}", self.crash_key)?;
         self.write_sources(f)
     }
 }
@@ -186,6 +190,7 @@ mod tests {
 
     use super::{StatusReport, WriterPresence};
     use crate::channel::{Channel, ChannelId, Prominence};
+    use crate::doctor::{CrashKeySummary, KeyboardCrashSettings, KeyboardDriver};
     use crate::mono_nanos::MonoNanos;
     use crate::ring::memory_device::MemoryDevice;
     use crate::ring::{Catalog, RingSnapshot, RingWriter};
@@ -240,6 +245,13 @@ mod tests {
             writer,
             now: UtcMicros::from_micros(START + 2_500_000),
             zone: &UtcOffset::UTC,
+            crash_key: &CrashKeySummary::of(&[KeyboardCrashSettings {
+                driver: KeyboardDriver::Kbdhid,
+                installed: true,
+                crash_on_ctrl_scroll: None,
+                dump1_keys: Some(2),
+                dump2_key: Some(0x0f),
+            }]),
         }
         .to_string()
     }
@@ -268,6 +280,13 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("  cpu.power  W     pdh"), "{text}");
+        assert!(
+            text.contains(
+                "\nCrash key:      hold right Ctrl and press Backspace twice on USB keyboards \
+                 (kbdhid, from crashdump)\nSources:"
+            ),
+            "one line before the sources: {text}"
+        );
     }
 
     #[test]

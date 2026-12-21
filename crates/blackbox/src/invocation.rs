@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 use std::{env, io};
 
-use blackbox_core::doctor::CrashKeyFix;
+use blackbox_core::doctor::{CrashCombination, CrashKeyFix};
 use blackbox_core::{AgeDisplay, TailColumns};
 use clap::builder::{PathBufValueParser, RangedI64ValueParser, RangedU64ValueParser};
 use clap::error::ErrorKind;
@@ -43,7 +43,7 @@ pub(crate) enum DoctorAction {
     Explain,
     /// Apply the registry changes the checks recommend.
     Fix {
-        /// Whether to turn on the default crash key when none is configured.
+        /// Whether to turn on the default crash key when none is configured, or set a named one.
         crash_key: CrashKeyFix,
         /// Whether to ask before changing anything.
         confirm: Confirm,
@@ -298,10 +298,12 @@ fn doctor_action(doctor: &ArgMatches) -> DoctorAction {
         return DoctorAction::Check;
     }
     DoctorAction::Fix {
-        crash_key: if doctor.get_flag("crash-key") {
-            CrashKeyFix::EnableDefault
-        } else {
-            CrashKeyFix::Leave
+        crash_key: match doctor.get_one::<CrashCombination>("crash-key") {
+            Some(&combination) => CrashKeyFix::Set(combination),
+            None if doctor.value_source("crash-key") == Some(ValueSource::CommandLine) => {
+                CrashKeyFix::EnableDefault
+            }
+            None => CrashKeyFix::Leave,
         },
         confirm: if doctor.get_flag("yes") {
             Confirm::Assume
@@ -636,11 +638,15 @@ fn doctor_command() -> Command {
         .arg(
             Arg::new("crash-key")
                 .long("crash-key")
-                .action(ArgAction::SetTrue)
+                .value_name("COMBO")
+                .num_args(0..=1)
+                .value_parser(|text: &str| text.parse::<CrashCombination>())
                 .requires("fix")
                 .help(
                     "With --fix, turn on right Ctrl + Scroll Lock as the crash key when none is \
-                     configured",
+                     configured, or set COMBO, such as right-ctrl+backspace, for USB and PS/2 \
+                     keyboards: modifiers (right-shift, right-ctrl, right-alt, left-shift, \
+                     left-ctrl, left-alt) and then one key, joined by +",
                 ),
         )
         .arg(
@@ -679,7 +685,8 @@ mod tests {
 
     use blackbox_core::{AgeDisplay, TailColumns};
 
-    use blackbox_core::doctor::CrashKeyFix;
+    use blackbox_core::doctor::{CrashCombination, CrashKeyFix};
+    use clap::error::ErrorKind;
 
     use super::{Confirm, DecodeOutput, DoctorAction, Invocation};
 
@@ -833,6 +840,10 @@ mod tests {
             parse(&["doctor", "--crash-key"]).is_err(),
             "--crash-key needs --fix"
         );
+        assert!(
+            parse(&["doctor", "--crash-key", "right-ctrl+f12"]).is_err(),
+            "with a combination too"
+        );
         assert!(parse(&["doctor", "--yes"]).is_err(), "--yes needs --fix");
         assert!(
             parse(&["doctor", "--fix", "--undo"]).is_err(),
@@ -843,6 +854,61 @@ mod tests {
                 parse(&["doctor", "--all", change]).is_err(),
                 "--all only reads"
             );
+        }
+    }
+
+    #[test]
+    fn crash_key_takes_an_optional_combination() {
+        assert_eq!(
+            parse(&["doctor", "--fix", "--crash-key"]).expect("valid"),
+            Invocation::Doctor {
+                data_dir: None,
+                action: DoctorAction::Fix {
+                    crash_key: CrashKeyFix::EnableDefault,
+                    confirm: Confirm::Ask,
+                },
+            },
+            "the default crash key, last on the line"
+        );
+        let backspace: CrashCombination = "right-ctrl+backspace".parse().expect("valid");
+        for arguments in [
+            ["doctor", "--fix", "--crash-key", "right-ctrl+backspace"],
+            [
+                "doctor",
+                "--crash-key=Right-Ctrl+BackSpace",
+                "--fix",
+                "--yes",
+            ],
+        ] {
+            let Ok(Invocation::Doctor {
+                action: DoctorAction::Fix { crash_key, .. },
+                ..
+            }) = parse(&arguments)
+            else {
+                panic!("{arguments:?} should be a fix");
+            };
+            assert_eq!(crash_key, CrashKeyFix::Set(backspace), "{arguments:?}");
+        }
+        assert_eq!(
+            parse(&["doctor", "--fix"]).expect("valid"),
+            Invocation::Doctor {
+                data_dir: None,
+                action: DoctorAction::Fix {
+                    crash_key: CrashKeyFix::Leave,
+                    confirm: Confirm::Ask,
+                },
+            },
+            "no crash key"
+        );
+        for combination in [
+            "backspace",
+            "right-ctrl",
+            "super+f12",
+            "right-ctrl+left-alt",
+        ] {
+            let error = parse(&["doctor", "--fix", "--crash-key", combination])
+                .expect_err("not a combination");
+            assert_eq!(error.kind(), ErrorKind::ValueValidation, "{combination}");
         }
     }
 

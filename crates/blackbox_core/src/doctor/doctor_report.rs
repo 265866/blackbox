@@ -2,7 +2,7 @@ use std::fmt::{self, Display, Formatter};
 use std::time::Duration;
 
 use crate::byte_size::ByteSize;
-use crate::doctor::crash_key::{CrashKeySetting, KeyboardCrashSettings};
+use crate::doctor::crash_key::{CrashKeySummary, KeyboardCrashSettings};
 use crate::doctor::doctor_check::{DoctorCheck, Verdict};
 use crate::doctor::dump_settings::{CRASH_CONTROL_KEY, DEFAULT_MINIDUMPS, DumpSettings, DumpType};
 use crate::doctor::machine_facts::{MachineFacts, PawnioState, RecorderState, ServiceState};
@@ -253,52 +253,39 @@ fn minidumps_count(dump: &DumpSettings) -> DoctorCheck {
 
 fn crash_key(keyboards: &[KeyboardCrashSettings]) -> DoctorCheck {
     let name = "Crash key";
-    let mut working = Vec::new();
-    let mut problems = Vec::new();
-    for keyboard in keyboards {
-        match keyboard.setting() {
-            CrashKeySetting::Off => {}
-            CrashKeySetting::On { key, from, caveat } => {
-                working.push(format!(
-                    "{key} on {} ({}, from {from})",
-                    keyboard.driver.keyboards(),
-                    keyboard.driver
-                ));
-                if let Some(caveat) = caveat {
-                    problems.push(format!("{}: {caveat}", keyboard.driver));
-                }
-            }
-            CrashKeySetting::Broken(reason) => {
-                problems.push(format!("{}: {reason}", keyboard.driver));
-            }
-        }
-    }
-    let fix = Some(
-        "`blackbox doctor --fix --crash-key` turns on the default, right Ctrl + Scroll Lock twice, \
-         for USB and PS/2 keyboards; or run `reg add \
-         \"HKLM\\SYSTEM\\CurrentControlSet\\Services\\kbdhid\\Parameters\" /v CrashOnCtrlScroll /t \
-         REG_DWORD /d 1 /f` elevated; takes effect after a restart"
+    let summary = CrashKeySummary::of(keyboards);
+    let found = summary.found();
+    let replace = Some(
+        "`blackbox doctor --fix --crash-key <COMBO>`, naming the combination you want, such as \
+         `right-ctrl+backspace` or `right-ctrl+scroll-lock`, sets it for USB and PS/2 keyboards \
+         in place of these values and sets CrashOnCtrlScroll to 0; takes effect after a restart"
             .to_owned(),
     );
-    if working.is_empty() {
-        let mut found = "none configured".to_owned();
-        if !problems.is_empty() {
-            found = format!("none that works: {}", problems.join("; "));
-        }
+    let fix = if summary.problems.is_empty() {
+        Some(
+            "`blackbox doctor --fix --crash-key` turns on the default, right Ctrl + Scroll Lock \
+             twice, for USB and PS/2 keyboards, and `--crash-key <COMBO>`, such as \
+             `right-ctrl+backspace`, sets another; or run `reg add \
+             \"HKLM\\SYSTEM\\CurrentControlSet\\Services\\kbdhid\\Parameters\" /v CrashOnCtrlScroll \
+             /t REG_DWORD /d 1 /f` elevated; takes effect after a restart"
+                .to_owned(),
+        )
+    } else {
+        replace.clone()
+    };
+    if summary.working.is_empty() {
         return check(
             name,
             Verdict::Warn,
             found,
             "Without a crash key a freeze leaves no dump: you can only hold the power button, and \
              Windows then records nothing about why it hung.",
-            if problems.is_empty() { fix } else { None },
+            fix,
         );
     }
-    let mut found = working.join("; ");
-    let verdict = if problems.is_empty() {
+    let verdict = if summary.problems.is_empty() {
         Verdict::Ok
     } else {
-        found = format!("{found}; but {}", problems.join("; "));
         Verdict::Warn
     };
     check(
@@ -308,7 +295,11 @@ fn crash_key(keyboards: &[KeyboardCrashSettings]) -> DoctorCheck {
         "During a freeze this bug checks with 0xE2 and writes a dump of the hang. It works from a \
          restart after it was set, and fails in a freeze at high interrupt level; a PS/2 keyboard \
          works in more of those than a USB one.",
-        None,
+        if summary.problems.is_empty() {
+            None
+        } else {
+            replace
+        },
     )
 }
 

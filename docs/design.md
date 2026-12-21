@@ -584,15 +584,24 @@ set read as the `E0`-prefixed code. Index 15 is scan code `0x0E`, Backspace, and
 undocumented), `MinidumpsCount` (to 50, when Windows keeps its default 5 or fewer),
 `AlwaysKeepMemoryDump` (to 1), `DedicatedDumpFile` and `DumpFileSize` (as above, when the room for
 the dump is short) and, with `--crash-key` when no driver has a crash key configured,
-`CrashOnCtrlScroll` 1 for `kbdhid` and `i8042prt`. It needs elevation, prints each change with
-the value it replaces, asks on the console unless `--yes`, writes the replaced values to
-`doctor-undo.txt` before the first change, and reads each value back after setting it. It sets
-`DedicatedDumpFile` only when it isn't set, so the record holds numbers alone, and `--undo`
-removes it again and names the file, which Windows leaves on disk. A second `--fix` keeps the
-value the first one replaced, so `--undo` returns to what was there before either. `--undo` sets
-each value back, or removes one that wasn't set, then renames the record to
-`doctor-undo.undone.txt`. It refuses a record that names any value but these, so it changes
-nothing `--fix` couldn't have. Microsoft says each of these values takes effect at the next restart.
+`CrashOnCtrlScroll` 1 for `kbdhid` and `i8042prt`. With `--crash-key COMBO` it sets `Dump1Keys` and
+`Dump2Key` under the `crashdump` key of `kbdhid` and `i8042prt` to the combination, whatever they
+hold, and `CrashOnCtrlScroll` 0 where it is on, since Microsoft says a custom combination needs it 0
+or absent; it skips a value that already holds what it should, and writes the `crashdump` values
+before `CrashOnCtrlScroll`, so a write that fails part way leaves the old key working. It writes the
+`crashdump` values for right Ctrl + Scroll Lock too, rather than `CrashOnCtrlScroll` 1, so a named
+combination always takes the same path. `RegSetKeyValueW` creates a missing `crashdump` key, as
+Microsoft documents for its subkey parameter, and `--undo` removes only the values, so a `crashdump`
+key `--fix` created stays, empty. It needs elevation, prints each change with the value it replaces,
+asks on the console unless `--yes`, writes the replaced values to `doctor-undo.txt` before the first
+change, and reads each value back after setting it. It sets `DedicatedDumpFile` only when it isn't
+set, so the record holds numbers alone, and `--undo` removes it again and names the file, which
+Windows leaves on disk. A second `--fix` keeps the value the first one replaced, so `--undo` returns
+to what was there before either. `--undo` sets each value back, or removes one that wasn't set, then
+renames the record to `doctor-undo.undone.txt`. It refuses a record that names any value but these,
+so it changes nothing `--fix` couldn't have: under the keyboard drivers, only `CrashOnCtrlScroll`
+under the `Parameters` key and `Dump1Keys` and `Dump2Key` under the `crashdump` key of `kbdhid` and
+`i8042prt`. Microsoft says each of these values takes effect at the next restart.
 
 ### The crash archive
 

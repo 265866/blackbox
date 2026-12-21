@@ -2,6 +2,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::time::Duration;
 
+use blackbox_core::doctor::CrashKeySummary;
 use blackbox_core::incidents::Span;
 use blackbox_core::{
     Catalog, Channel, Prominence, SampleFrame, SampleReading, SessionEnd, SourceState,
@@ -394,14 +395,75 @@ fn session(out: &mut impl Write, terminal: Terminal, report: &StatusReport<'_>) 
         out,
         "  Ring       {}",
         terminal.wrap(&report.ring_path.display().to_string(), 13)
+    )?;
+    crash_key(out, terminal, report.crash_key)
+}
+
+/// The crash key on one line, in the warning color when none works or a driver's values have a
+/// problem.
+fn crash_key(
+    out: &mut impl Write,
+    terminal: Terminal,
+    summary: &CrashKeySummary,
+) -> io::Result<()> {
+    let tone = if summary.working.is_empty() || !summary.problems.is_empty() {
+        Tone::Warning
+    } else {
+        Tone::Good
+    };
+    let text = summary.to_string().replace('`', "");
+    writeln!(
+        out,
+        "  Crash key  {}",
+        terminal.paint(tone, terminal.wrap(&text, 13))
     )
 }
 
 #[cfg(test)]
 mod tests {
+    use blackbox_core::doctor::{CrashKeySummary, KeyboardCrashSettings, KeyboardDriver};
     use blackbox_core::{Catalog, Channel, Prominence, SampleReading, Unit};
 
     use super::StatusView;
+    use crate::terminal::Terminal;
+
+    fn crash_key_line(keyboards: &[KeyboardCrashSettings]) -> String {
+        let mut out = Vec::new();
+        super::crash_key(
+            &mut out,
+            Terminal::plain(200),
+            &CrashKeySummary::of(keyboards),
+        )
+        .expect("writes to memory");
+        String::from_utf8(out).expect("UTF-8")
+    }
+
+    #[test]
+    fn the_crash_key_is_one_line_with_the_command_that_sets_one() {
+        let keyboard = KeyboardCrashSettings {
+            driver: KeyboardDriver::Kbdhid,
+            installed: true,
+            crash_on_ctrl_scroll: None,
+            dump1_keys: Some(2),
+            dump2_key: Some(0x0f),
+        };
+        assert_eq!(
+            crash_key_line(&[keyboard]),
+            "  Crash key  hold right Ctrl and press Backspace twice on USB keyboards (kbdhid, \
+             from crashdump)\n",
+            "a custom combination"
+        );
+        let none = KeyboardCrashSettings {
+            dump1_keys: None,
+            dump2_key: None,
+            ..keyboard
+        };
+        assert_eq!(
+            crash_key_line(&[none]),
+            "  Crash key  none configured; blackbox doctor --fix --crash-key sets one\n",
+            "none, without the backticks"
+        );
+    }
 
     #[test]
     fn trends_keep_missing_readings_distinct_from_a_constant_value() {

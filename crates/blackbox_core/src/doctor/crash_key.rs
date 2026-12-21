@@ -1,4 +1,5 @@
 use std::fmt::{self, Display, Formatter};
+use std::str::FromStr;
 
 use crate::doctor::keyboard_driver::KeyboardDriver;
 
@@ -50,6 +51,13 @@ const KEY_TO_SCAN: [u8; 134] = [
 /// keyboard, so the table holds 0 there.
 const SYSREQ_INDEX: u32 = 124;
 
+/// A key of `keyToScanTbl`: its index, which `Dump2Key` holds, and its name.
+#[derive(Debug, Clone, Copy)]
+struct TableKey {
+    index: u32,
+    name: &'static str,
+}
+
 /// One bit of `Dump1Keys`.
 #[derive(Debug, Clone, Copy)]
 struct ModifierBit {
@@ -99,6 +107,26 @@ pub enum CrashKeySetting {
     },
     /// Values that configure no working combination, with the reason.
     Broken(String),
+}
+
+/// A combination for `crashdump`, as `doctor --fix --crash-key <COMBO>` takes it, such as
+/// `right-ctrl+backspace`: one or more modifiers, then the key, joined by `+`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CrashCombination {
+    dump1_keys: u32,
+    dump2_key: u32,
+    key: &'static str,
+}
+
+/// What every keyboard driver's crash key values configure together, as `doctor`'s Crash key
+/// check and `status` show it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CrashKeySummary {
+    /// Each working combination, with the keyboards and driver it works on and where it comes
+    /// from.
+    pub working: Vec<String>,
+    /// Each driver's values that configure nothing or may not work, with the reason.
+    pub problems: Vec<String>,
 }
 
 impl CrashKey {
@@ -203,6 +231,223 @@ impl KeyboardCrashSettings {
     }
 }
 
+/// Why a `--crash-key` combination doesn't read.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CrashCombinationError {
+    /// A part before the key that names no modifier.
+    #[error(
+        "`{0}` is no modifier; hold right-shift, right-ctrl, right-alt, left-shift, left-ctrl or \
+         left-alt, such as right-ctrl+scroll-lock"
+    )]
+    UnknownModifier(String),
+    /// A key the keyboard drivers' scan code table doesn't hold.
+    #[error(
+        "`{0}` is no key in the keyboard drivers' scan code table; name one such as backspace, \
+         scroll-lock, f12, page-down, sysrq or a letter"
+    )]
+    UnknownKey(String),
+    /// No modifier before the key.
+    #[error(
+        "`{0}` names no modifier to hold; give one or more, then the key, such as \
+         right-ctrl+scroll-lock"
+    )]
+    NoModifier(String),
+    /// Modifiers and no key after them.
+    #[error("`{0}` names no key to press after the modifiers, such as {0}+scroll-lock")]
+    NoKey(String),
+    /// The same modifier twice.
+    #[error("{0} is given twice")]
+    RepeatedModifier(&'static str),
+    /// A modifier key as the key pressed twice.
+    #[error("{0} is a modifier, so it can't be the key pressed twice")]
+    ModifierKey(&'static str),
+}
+
+impl CrashCombination {
+    /// `Dump1Keys`: the bit map of the modifiers to hold.
+    #[must_use]
+    pub fn dump1_keys(self) -> u32 {
+        self.dump1_keys
+    }
+
+    /// `Dump2Key`: the index of the key in the drivers' `keyToScanTbl`.
+    #[must_use]
+    pub fn dump2_key(self) -> u32 {
+        self.dump2_key
+    }
+
+    /// The combination as the drivers read it, such as "hold right Ctrl and press Backspace
+    /// twice".
+    #[must_use]
+    pub fn crash_key(self) -> CrashKey {
+        CrashKey {
+            modifiers: MODIFIERS
+                .iter()
+                .filter(|modifier| self.dump1_keys & modifier.bit != 0)
+                .map(|modifier| modifier.name)
+                .collect(),
+            key: self.key,
+        }
+    }
+}
+
+impl FromStr for CrashCombination {
+    type Err = CrashCombinationError;
+
+    /// Reads modifiers joined by `+`, then the key, each name matched ignoring case, spaces,
+    /// `-` and `_`. A key whose name holds a `+`, such as `keypad+`, reads too, since every part
+    /// after the last modifier is the key.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let parts: Vec<&str> = text.split('+').collect();
+        let mut dump1_keys = 0;
+        let mut held = Vec::new();
+        for part in &parts {
+            let Some(modifier) = MODIFIERS
+                .iter()
+                .find(|modifier| loose(modifier.name) == loose(part))
+            else {
+                break;
+            };
+            if dump1_keys & modifier.bit != 0 {
+                return Err(CrashCombinationError::RepeatedModifier(modifier.name));
+            }
+            dump1_keys |= modifier.bit;
+            held.push(modifier.name);
+        }
+        let rest = parts.get(held.len()..).unwrap_or_default();
+        let key = rest.join("+");
+        if key.is_empty() {
+            return Err(match held.as_slice() {
+                [] => CrashCombinationError::NoModifier(text.to_owned()),
+                [_] => CrashCombinationError::NoKey(text.trim().to_owned()),
+                [.., last] => CrashCombinationError::ModifierKey(last),
+            });
+        }
+        let Some(found) = table_key(&key) else {
+            return Err(match rest {
+                [first, _, ..] if held.is_empty() || table_key(first).is_none() => {
+                    CrashCombinationError::UnknownModifier((*first).trim().to_owned())
+                }
+                _ => CrashCombinationError::UnknownKey(key.trim().to_owned()),
+            });
+        };
+        if dump1_keys == 0 {
+            return Err(CrashCombinationError::NoModifier(key.trim().to_owned()));
+        }
+        Ok(Self {
+            dump1_keys,
+            dump2_key: found.index,
+            key: found.name,
+        })
+    }
+}
+
+impl Display for CrashCombination {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let key = self.crash_key();
+        write!(f, "{} + {}", key.modifiers.join(" + "), key.key)
+    }
+}
+
+impl CrashKeySummary {
+    /// What `keyboards` configure, driver by driver.
+    #[must_use]
+    pub fn of(keyboards: &[KeyboardCrashSettings]) -> Self {
+        let mut summary = Self::default();
+        for keyboard in keyboards {
+            match keyboard.setting() {
+                CrashKeySetting::Off => {}
+                CrashKeySetting::On { key, from, caveat } => {
+                    summary.working.push(format!(
+                        "{key} on {} ({}, from {from})",
+                        keyboard.driver.keyboards(),
+                        keyboard.driver
+                    ));
+                    if let Some(caveat) = caveat {
+                        summary
+                            .problems
+                            .push(format!("{}: {caveat}", keyboard.driver));
+                    }
+                }
+                CrashKeySetting::Broken(reason) => {
+                    summary
+                        .problems
+                        .push(format!("{}: {reason}", keyboard.driver));
+                }
+            }
+        }
+        summary
+    }
+
+    /// What `doctor`'s Crash key check found, such as "hold right Ctrl and press Backspace twice
+    /// on USB keyboards (kbdhid, from crashdump)" or "none configured".
+    #[must_use]
+    pub fn found(&self) -> String {
+        match (self.working.is_empty(), self.problems.is_empty()) {
+            (true, true) => "none configured".to_owned(),
+            (true, false) => format!("none that works: {}", self.problems.join("; ")),
+            (false, true) => self.working.join("; "),
+            (false, false) => format!(
+                "{}; but {}",
+                self.working.join("; "),
+                self.problems.join("; ")
+            ),
+        }
+    }
+
+    /// The command that sets a crash key when none works, for `status`: the bare
+    /// `--crash-key` acts only when no driver has crash key values, so values that configure
+    /// nothing need a combination named.
+    #[must_use]
+    pub fn hint(&self) -> Option<&'static str> {
+        match (self.working.is_empty(), self.problems.is_empty()) {
+            (true, true) => Some("`blackbox doctor --fix --crash-key` sets one"),
+            (true, false) => {
+                Some("`blackbox doctor --fix --crash-key right-ctrl+scroll-lock` replaces them")
+            }
+            (false, _) => None,
+        }
+    }
+}
+
+impl Display for CrashKeySummary {
+    /// The Crash key check's finding, then the hint when no combination works, on one line.
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.found())?;
+        if let Some(hint) = self.hint() {
+            write!(f, "; {hint}")?;
+        }
+        Ok(())
+    }
+}
+
+/// `text` lowercased without spaces, `-` and `_`, so `Scroll Lock`, `scroll-lock` and
+/// `ScrollLock` match. A name of those characters alone, the `-` key, stays as it is, trimmed.
+fn loose(text: &str) -> String {
+    let squeezed: String = text
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '-' | '_'))
+        .flat_map(char::to_lowercase)
+        .collect();
+    if squeezed.is_empty() {
+        text.trim().to_owned()
+    } else {
+        squeezed
+    }
+}
+
+/// The key at the lowest index in `keyToScanTbl` that `name` names, matched by [`loose`] against
+/// its whole name or the part before a parenthesis, such as `SysRq`.
+fn table_key(name: &str) -> Option<TableKey> {
+    let wanted = loose(name);
+    (0..u32::try_from(KEY_TO_SCAN.len()).unwrap_or(u32::MAX)).find_map(|index| {
+        let key = key_at(index)?;
+        let short = key.split_once(" (").map_or(key, |(short, _)| short);
+        (loose(key) == wanted || loose(short) == wanted).then_some(TableKey { index, name: key })
+    })
+}
+
 /// The name of the key at `index` in `keyToScanTbl`, by its scan code.
 fn key_at(index: u32) -> Option<&'static str> {
     if index == SYSREQ_INDEX {
@@ -291,8 +536,17 @@ fn scan_code_name(scan: u8) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CrashKey, CrashKeySetting, KeyboardCrashSettings};
+    use super::{
+        CrashCombination, CrashCombinationError, CrashKey, CrashKeySetting, CrashKeySummary,
+        KeyboardCrashSettings,
+    };
     use crate::doctor::keyboard_driver::KeyboardDriver;
+
+    /// `Dump1Keys` and `Dump2Key` for `text`.
+    fn combination(text: &str) -> Result<[u32; 2], CrashCombinationError> {
+        let parsed: Result<CrashCombination, CrashCombinationError> = text.parse();
+        parsed.map(|combination| [combination.dump1_keys(), combination.dump2_key()])
+    }
 
     fn settings(scroll: Option<u32>, keys: Option<u32>, key: Option<u32>) -> KeyboardCrashSettings {
         KeyboardCrashSettings {
@@ -402,6 +656,129 @@ mod tests {
         assert!(
             caveat.is_some_and(|caveat| caveat.contains("0 or absent")),
             "Microsoft's rule"
+        );
+    }
+
+    #[test]
+    fn named_combinations_read_as_their_registry_values() {
+        assert_eq!(
+            combination("right-ctrl+backspace"),
+            Ok([2, 0x0f]),
+            "the custom combination of the machine this was built on"
+        );
+        assert_eq!(
+            combination("right-ctrl+scroll-lock"),
+            Ok([2, 125]),
+            "the default combination"
+        );
+        assert_eq!(
+            combination("left-shift+right-shift+f12"),
+            Ok([0x11, 123]),
+            "both Shift keys and F12"
+        );
+        for spelling in [
+            "Right-Ctrl+ScrollLock",
+            "right_ctrl+scroll_lock",
+            "RIGHT CTRL + SCROLL LOCK",
+        ] {
+            assert_eq!(combination(spelling), Ok([2, 125]), "{spelling}");
+        }
+        assert_eq!(
+            combination("right-ctrl+page-down"),
+            Ok([2, 86]),
+            "an extended key"
+        );
+        assert_eq!(combination("right-alt+sysrq"), Ok([4, 124]), "SysRq");
+        assert_eq!(combination("right-ctrl+keypad+"), Ok([2, 106]), "Keypad +");
+        assert_eq!(combination("right-ctrl+-"), Ok([2, 12]), "the - key");
+        let backspace: CrashCombination = "right-ctrl+backspace".parse().expect("valid");
+        assert_eq!(
+            backspace.crash_key().to_string(),
+            "hold right Ctrl and press Backspace twice",
+            "as the Crash key check names it"
+        );
+    }
+
+    #[test]
+    fn every_named_index_reads_back_from_its_name() {
+        for index in 0..u32::try_from(super::KEY_TO_SCAN.len()).expect("small") {
+            let Some(name) = super::key_at(index) else {
+                continue;
+            };
+            let parsed: Result<CrashCombination, CrashCombinationError> =
+                format!("left-alt+{name}").parse();
+            if super::MODIFIERS
+                .iter()
+                .any(|modifier| modifier.name == name)
+            {
+                assert!(
+                    matches!(
+                        parsed,
+                        Err(CrashCombinationError::ModifierKey(_)
+                            | CrashCombinationError::RepeatedModifier(_))
+                    ),
+                    "{name} is a modifier: {parsed:?}"
+                );
+                continue;
+            }
+            let parsed = parsed.unwrap_or_else(|error| panic!("{name} at {index}: {error}"));
+            assert_eq!(parsed.dump1_keys(), 0x40, "{name}");
+            assert!(
+                parsed.dump2_key() <= index && super::key_at(parsed.dump2_key()) == Some(name),
+                "{name} at {index} read as {}",
+                parsed.dump2_key()
+            );
+        }
+    }
+
+    #[test]
+    fn combinations_without_a_modifier_or_a_known_key_are_refused() {
+        let cases = [
+            ("backspace", "names no modifier"),
+            ("", "names no modifier"),
+            ("right-ctrl", "names no key"),
+            ("super+backspace", "`super` is no modifier"),
+            ("right-ctrl+super+backspace", "`super` is no modifier"),
+            ("right-ctrl+hyper", "`hyper` is no key"),
+            (
+                "right-ctrl+right-ctrl+backspace",
+                "right Ctrl is given twice",
+            ),
+            ("right-shift+left-ctrl", "left Ctrl is a modifier"),
+            ("left-alt+leftalt", "left Alt is given twice"),
+        ];
+        for (text, reason) in cases {
+            match combination(text) {
+                Err(error) => assert!(error.to_string().contains(reason), "{text}: {error}"),
+                Ok(values) => panic!("{text} should be refused: {values:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_summary_names_each_driver_and_says_how_to_set_one() {
+        let kbdhid = settings(None, Some(2), Some(0x0f));
+        let summary = CrashKeySummary::of(&[kbdhid]);
+        assert_eq!(
+            summary.to_string(),
+            "hold right Ctrl and press Backspace twice on USB keyboards (kbdhid, from crashdump)",
+            "a working combination has no hint"
+        );
+        let none = CrashKeySummary::of(&[settings(None, None, None)]);
+        assert_eq!(
+            none.to_string(),
+            "none configured; `blackbox doctor --fix --crash-key` sets one",
+            "nothing set"
+        );
+        let broken = CrashKeySummary::of(&[settings(None, Some(2), None)]);
+        assert!(
+            broken
+                .to_string()
+                .starts_with("none that works: kbdhid: crashdump has Dump1Keys")
+                && broken
+                    .to_string()
+                    .ends_with("--crash-key right-ctrl+scroll-lock` replaces them"),
+            "{broken}"
         );
     }
 }
