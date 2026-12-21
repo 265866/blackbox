@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use blackbox_core::doctor::{
     CRASH_CONTROL_KEY, DumpSettings, KeyboardCrashSettings, KeyboardDriver, RegistryChange,
-    UndoEntry,
+    RegistryData, UndoEntry,
 };
 use blackbox_core::dumps::{ArchiveKind, ArchiveSource};
 
@@ -52,7 +52,14 @@ pub fn keyboard_crash_settings() -> Vec<KeyboardCrashSettings> {
 ///
 /// Returns the registry's error, such as access denied without elevation.
 pub fn apply_registry_change(change: &RegistryChange) -> Result<(), WinError> {
-    registry::set_dword(&change.key, &change.value, change.new)
+    set(&change.key, &change.value, &change.new)
+}
+
+fn set(key: &str, value: &str, data: &RegistryData) -> Result<(), WinError> {
+    match data {
+        RegistryData::Dword(number) => registry::set_dword(key, value, *number),
+        RegistryData::String(text) => registry::set_string(key, value, text),
+    }
 }
 
 /// Puts back the value `entry` recorded: sets it to its previous value, or removes it when it
@@ -112,10 +119,14 @@ fn windows_dir() -> PathBuf {
         .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
 }
 
-/// The current value of the `DWORD` `HKEY_LOCAL_MACHINE\{key}\{value}`, to check a change took.
+/// The current value of `HKEY_LOCAL_MACHINE\{key}\{value}`, read as the type of `like`, to check
+/// a change took.
 #[must_use]
-pub fn registry_dword(key: &str, value: &str) -> Option<u32> {
-    registry::dword(key, value)
+pub fn registry_data(key: &str, value: &str, like: &RegistryData) -> Option<RegistryData> {
+    match like {
+        RegistryData::Dword(_) => registry::dword(key, value).map(RegistryData::Dword),
+        RegistryData::String(_) => registry::string(key, value).map(RegistryData::String),
+    }
 }
 
 #[cfg(test)]

@@ -466,7 +466,7 @@ mod tests {
             found: "service\tstopped".into(),
             meaning: "No new samples.".into(),
             fix: Some("Start the service and confirm that the recorder saves new readings.".into()),
-            change: None,
+            changes: Vec::new(),
         };
         let render = |screen: &Screen, frame: &mut Frame<'_>| {
             let area = frame.area();

@@ -140,25 +140,35 @@ of what a crash needs to leave evidence. It needs no elevation and changes nothi
    [y/N]`. Add `--yes` to skip the question. Add `--crash-key` to also turn on the default crash
    key, right Ctrl + Scroll Lock twice, for USB and PS/2 keyboards, when no crash key is
    configured. It changes only the dump type, the number of small dumps kept,
-   `AlwaysKeepMemoryDump` and, with `--crash-key`, `CrashOnCtrlScroll`, and deletes nothing.
+   `AlwaysKeepMemoryDump`, the dedicated dump file and, with `--crash-key`, `CrashOnCtrlScroll`,
+   and deletes nothing.
+
+   When the page file can't hold a dump of all of memory, `--fix` sets a dedicated dump file,
+   `DedicatedDump.sys` at the root of the dump's drive, as large as memory plus 257 MiB. Windows
+   creates it at that size at the next restart and keeps it, so on a machine with 64 GiB of
+   memory it takes 64.3 GiB of disk. `--fix` sets it only when the drive has twice that free,
+   since Windows needs room to copy the dump out of it into `MEMORY.DMP` after a crash.
 
 3. Restart Windows. Every change takes effect after a restart.
 
 To put back the values `--fix` replaced, run `blackbox doctor --undo` from an elevated prompt,
-then restart. `--fix` keeps them in `doctor-undo.txt` in the data directory.
+then restart. `--fix` keeps them in `doctor-undo.txt` in the data directory. Windows doesn't
+delete a dedicated dump file `--undo` stops using, so `--undo` names it; delete it after the
+restart to free its space.
 
 | Check | `OK` when |
 | --- | --- |
 | Crash dump type | `CrashDumpEnabled` is automatic (7), kernel (2), complete (1) or active. Small (3) warns: it lacks the kernel memory that shows what the drivers were doing. None (0) fails. |
 | Keep MEMORY.DMP when space is low | `AlwaysKeepMemoryDump` is 1, so Windows keeps `MEMORY.DMP` at the next boot even on a full disk. |
 | Small dumps kept | `MinidumpsCount` is above Windows' default of 5. |
-| Page file for the dump | The boot volume has a page file, or `DedicatedDumpFile` is set, large enough for the dump type: memory plus 257 MiB for a complete dump, and at least twice the kernel's pools now for a kernel or automatic one. |
+| Room for the dump | A dedicated dump file, or the boot volume's page file, holds memory plus 257 MiB, the largest dump Windows can write. A kernel or automatic dump holds only the kernel's memory, but no API says how much that will be before a crash, and on a busy machine it reaches most of memory, so less warns, and less than the kernel's pools now fails. A system-managed page file passes for a complete or active dump, since Windows sizes it for one at boot. A dedicated dump file counts at the size of the file on disk, so one set since the last boot warns until a restart creates it. |
+| Last crash dump | The newest bug check in `blackbox.db` has no volmgr 161 or 46 event, which Windows logs at the next boot when it couldn't write the dump in full. One that has fails while the room for the dump is short, and warns once it is fixed, since only the next crash shows the fix works. |
 | Crash key | A keyboard driver has `CrashOnCtrlScroll` or a `crashdump` combination. It names the combination, decoded from `Dump1Keys` and `Dump2Key` with Microsoft's scan code table. |
 | blackbox service | It is installed and running. |
 | Recorder | A recorder writes the ring, and its newest sample is at most 5 seconds old. |
 | Debugger for dump analysis | The WinDbg app, which provides `cdb.exe`, is installed from the Store or with `winget install Microsoft.WinDbg`. |
 | PawnIO CPU sensors | From an elevated prompt, the PawnIO driver is installed and a worker loads its module and lists the CPU channels it reads. Without elevation, the driver being installed is enough, since an elevated recorder, such as the service, can use it. `pawnio = off` in `blackbox.conf` is `OK` too. PawnIO is optional, so a missing driver warns, with the install command; an invalid `blackbox.conf` warns, and so does a processor it has nothing to read on, such as an AMD processor older than Zen; a driver that fails is `FAIL`. See [CPU registers through PawnIO](#cpu-registers-through-pawnio). |
-| Free space for MEMORY.DMP | The dump's volume has room for the dump at the next boot. |
+| Free space for MEMORY.DMP | The dump's volume has room for the dump at the next boot: memory plus 257 MiB for a kernel, automatic, complete or active dump. |
 
 A crash key works from the restart after it was set. A PS/2 keyboard works in more freezes than
 a USB one, since its driver runs at a higher interrupt level, and no keyboard works in a freeze

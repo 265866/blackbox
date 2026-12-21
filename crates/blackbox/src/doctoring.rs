@@ -4,10 +4,11 @@ use std::io::{self, StdoutLock, Write};
 use std::path::{Path, PathBuf};
 
 use blackbox_core::doctor::{
-    CrashKeyFix, DoctorInputs, DoctorReport, MachineFacts, RecorderState, RegistryChange,
-    UndoRecord, Verdict,
+    CrashKeyFix, DoctorInputs, DoctorReport, LastBugCheck, MachineFacts, RecorderState,
+    RegistryChange, RegistryData, UndoRecord, Verdict,
 };
-use blackbox_core::{RingSnapshot, SystemClock};
+use blackbox_core::incidents::{Store, StoreAccess};
+use blackbox_core::{ByteSize, RingSnapshot, SystemClock};
 use blackbox_win::{Debugger, Elevation, RingFile};
 
 use crate::data_location::{DataLocation, DataUse};
@@ -162,7 +163,7 @@ fn checks(
             writeln!(out, "        {}", terminal.wrap(&check.meaning, 8))?;
         }
         if let Some(fix) = check.fix {
-            let fix = if action == DoctorAction::Check && check.change.is_some() {
+            let fix = if action == DoctorAction::Check && !check.changes.is_empty() {
                 "blackbox doctor --fix (administrator)"
             } else {
                 &fix
@@ -210,17 +211,46 @@ pub(crate) fn inputs(data_dir: Option<PathBuf>) -> Result<DoctorInputs, Box<dyn 
         kernel_bytes: blackbox_win::kernel_pool_bytes(),
         system_drive: blackbox_win::system_drive(),
         paging_files: blackbox_win::paging_files(),
+        dedicated_dump_bytes: dump
+            .dedicated_dump_file
+            .as_deref()
+            .and_then(|path| fs::metadata(path).ok())
+            .map(|metadata| metadata.len()),
         dump_volume_free: blackbox_win::free_bytes(&dump.dump_file),
         service: blackbox_win::service_state(),
         recorder: recorder_state(&location.ring()),
         debugger: Debugger::find().map(|debugger| debugger.path().to_owned()),
         pawnio: blackbox_win::pawnio_doctor_state(location.settings().map(|s| s.pawnio)),
+        last_bug_check: last_bug_check(&location.database()),
     };
     Ok(DoctorInputs {
         dump,
         keyboards: blackbox_win::keyboard_crash_settings(),
         machine,
     })
+}
+
+/// The newest bug check in the incident database at `database`, and whether its dump failed.
+fn last_bug_check(database: &Path) -> LastBugCheck {
+    if !database.exists() {
+        return LastBugCheck::None;
+    }
+    let newest = Store::open(database, StoreAccess::Read).and_then(|store| {
+        let newest = store
+            .incidents(None)?
+            .into_iter()
+            .filter(|incident| incident.class.is_bug_check())
+            .max_by_key(|incident| (incident.first, incident.id));
+        match newest {
+            Some(incident) => store.detail(incident.id),
+            None => Ok(None),
+        }
+    });
+    match newest {
+        Ok(Some(detail)) => LastBugCheck::of(&detail),
+        Ok(None) => LastBugCheck::None,
+        Err(error) => LastBugCheck::Unreadable(error.to_string()),
+    }
 }
 
 fn recorder_state(ring: &Path) -> RecorderState {
@@ -262,8 +292,8 @@ fn fix(
     if changes.is_empty() {
         writeln!(
             out,
-            "Nothing to change: the dump type, small dump count and AlwaysKeepMemoryDump are \
-             as recommended{}.",
+            "Nothing to change: the dump type, room for the dump, small dump count and \
+             AlwaysKeepMemoryDump are as recommended{}.",
             if crash_key == CrashKeyFix::EnableDefault {
                 ", and a crash key is configured"
             } else {
@@ -275,6 +305,17 @@ fn fix(
     writeln!(out, "doctor --fix will set these registry values:")?;
     for change in &changes {
         writeln!(out, "  {change}")?;
+    }
+    if let Some(size) = changes.iter().find_map(|change| match change.new {
+        RegistryData::Dword(mib) if change.value == "DumpFileSize" => Some(mib),
+        _ => None,
+    }) {
+        writeln!(
+            out,
+            "Windows creates the dedicated dump file at the next restart, at its full size of {}, \
+             and keeps it for the next crash's dump.",
+            ByteSize(u64::from(size) << 20)
+        )?;
     }
     writeln!(
         out,
@@ -302,8 +343,8 @@ fn fix(
                 change.key, change.value
             )
         })?;
-        let now = blackbox_win::registry_dword(&change.key, &change.value);
-        if now != Some(change.new) {
+        let now = blackbox_win::registry_data(&change.key, &change.value, &change.new);
+        if now.as_ref() != Some(&change.new) {
             return Err(format!(
                 "HKLM\\{}\\{} reads {now:?} after it was set to {}",
                 change.key, change.value, change.new
@@ -341,6 +382,15 @@ fn undo(data_dir: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
     let record = UndoRecord::parse(&text)?;
     let mut out = io::stdout().lock();
     for entry in &record.entries {
+        let dedicated = (entry.value == "DedicatedDumpFile")
+            .then(|| {
+                blackbox_win::registry_data(
+                    &entry.key,
+                    &entry.value,
+                    &RegistryData::String(String::new()),
+                )
+            })
+            .flatten();
         blackbox_win::restore_registry_value(entry).map_err(|error| {
             format!(
                 "restoring HKLM\\{}\\{} failed: {error}",
@@ -358,6 +408,13 @@ fn undo(data_dir: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
                 "Removed HKLM\\{}\\{}, which wasn't set before --fix",
                 entry.key, entry.value
             )?,
+        }
+        if let Some(path) = dedicated {
+            writeln!(
+                out,
+                "Windows doesn't delete the dedicated dump file {path}; if it is still there after \
+                 the next restart, delete it to free its space."
+            )?;
         }
     }
     let done = undo_path.with_extension("undone.txt");

@@ -43,9 +43,10 @@ impl UndoRecord {
     /// # Errors
     ///
     /// Returns the first line that isn't the header or an entry for a value `doctor --fix` sets:
-    /// `CrashDumpEnabled`, `MinidumpsCount` or `AlwaysKeepMemoryDump` under `CrashControl`, or
-    /// `CrashOnCtrlScroll` under the USB or PS/2 keyboard driver's `Parameters`, so `--undo`
-    /// touches nothing else.
+    /// `CrashDumpEnabled`, `MinidumpsCount`, `AlwaysKeepMemoryDump` or `DumpFileSize` under
+    /// `CrashControl`, `DedicatedDumpFile` there as `-` alone, since `--fix` sets it only when it
+    /// isn't set, or `CrashOnCtrlScroll` under the USB or PS/2 keyboard driver's `Parameters`, so
+    /// `--undo` touches nothing else.
     pub fn parse(text: &str) -> Result<Self, UndoRecordError> {
         let mut entries = Vec::new();
         for (index, line) in text.lines().enumerate() {
@@ -67,12 +68,20 @@ impl UndoRecord {
                 return Err(error());
             };
             let crash_control = *key == CRASH_CONTROL_KEY
-                && ["CrashDumpEnabled", "MinidumpsCount", "AlwaysKeepMemoryDump"].contains(value);
+                && [
+                    "CrashDumpEnabled",
+                    "MinidumpsCount",
+                    "AlwaysKeepMemoryDump",
+                    "DumpFileSize",
+                ]
+                .contains(value);
+            let dedicated =
+                *key == CRASH_CONTROL_KEY && *value == "DedicatedDumpFile" && *previous == "-";
             let crash_key = *value == "CrashOnCtrlScroll"
                 && [KeyboardDriver::Kbdhid, KeyboardDriver::I8042prt]
                     .iter()
                     .any(|driver| *key == driver.parameters_key());
-            if !crash_control && !crash_key {
+            if !crash_control && !crash_key && !dedicated {
                 return Err(error());
             }
             let previous = match *previous {
@@ -124,15 +133,10 @@ impl Display for UndoRecord {
 mod tests {
     use super::UndoRecord;
     use crate::doctor::dump_settings::CRASH_CONTROL_KEY;
-    use crate::doctor::registry_change::RegistryChange;
+    use crate::doctor::registry_change::{RegistryChange, RegistryData};
 
     fn change(value: &str, previous: Option<u32>, new: u32) -> RegistryChange {
-        RegistryChange {
-            key: r"SYSTEM\CurrentControlSet\Control\CrashControl".to_owned(),
-            value: value.to_owned(),
-            previous,
-            new,
-        }
+        RegistryChange::dword(CRASH_CONTROL_KEY, value, previous, new)
     }
 
     #[test]
@@ -141,6 +145,13 @@ mod tests {
         record.add(&[
             change("MinidumpsCount", Some(5), 50),
             change("AlwaysKeepMemoryDump", None, 1),
+            RegistryChange {
+                key: CRASH_CONTROL_KEY.to_owned(),
+                value: "DedicatedDumpFile".to_owned(),
+                previous: None,
+                new: RegistryData::String(r"C:\DedicatedDump.sys".to_owned()),
+            },
+            change("DumpFileSize", None, 65_793),
         ]);
         let text = record.to_string();
         assert_eq!(
@@ -179,6 +190,8 @@ mod tests {
     fn only_values_fix_sets_are_accepted() {
         let accepted = format!(
             "blackbox doctor undo 1\n{CRASH_CONTROL_KEY}\tCrashDumpEnabled\t3\n\
+             {CRASH_CONTROL_KEY}\tDumpFileSize\t4096\n\
+             {CRASH_CONTROL_KEY}\tDedicatedDumpFile\t-\n\
              SYSTEM\\CurrentControlSet\\Services\\i8042prt\\Parameters\tCrashOnCtrlScroll\t-\n"
         );
         assert_eq!(
@@ -186,11 +199,12 @@ mod tests {
                 .expect("both kinds")
                 .entries
                 .len(),
-            2,
+            4,
             "{accepted}"
         );
         for line in [
             format!("{CRASH_CONTROL_KEY}\tDumpFile\t1"),
+            format!("{CRASH_CONTROL_KEY}\tDedicatedDumpFile\t1"),
             "SYSTEM\\CurrentControlSet\\Services\\hyperkbd\\Parameters\tCrashOnCtrlScroll\t1"
                 .to_owned(),
             "SYSTEM\\CurrentControlSet\\Services\\kbdhid\\Parameters\tStart\t4".to_owned(),

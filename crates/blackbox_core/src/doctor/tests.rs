@@ -3,14 +3,16 @@ use std::time::Duration;
 
 use crate::doctor::{
     DoctorCheck, DoctorInputs, DoctorReport, DumpSettings, KeyboardCrashSettings, KeyboardDriver,
-    MachineFacts, PagingFile, PagingFileSizing, PawnioState, RecorderState, ServiceState, Verdict,
+    LastBugCheck, MachineFacts, PagingFile, PagingFileSizing, PawnioState, RecorderState,
+    RegistryData, ServiceState, Verdict,
 };
 use crate::status_report::WriterPresence;
 
 const GIB: u64 = 1 << 30;
 
 /// The settings the research found on the machine this was built on: automatic dumps,
-/// `AlwaysKeepMemoryDump` 1, the default 5 small dumps, and right Ctrl + Backspace on `kbdhid`.
+/// `AlwaysKeepMemoryDump` 1, the default 5 small dumps, right Ctrl + Backspace on `kbdhid`, and
+/// a system-managed page file of 9.5 GiB beside 64 GiB of memory.
 fn this_machine() -> DoctorInputs {
     DoctorInputs {
         dump: DumpSettings {
@@ -48,6 +50,7 @@ fn this_machine() -> DoctorInputs {
                 size: Some(9_728 << 20),
                 sizing: PagingFileSizing::SystemManaged,
             }],
+            dedicated_dump_bytes: None,
             dump_volume_free: Some(500 * GIB),
             service: ServiceState::Running,
             recorder: RecorderState::Newest {
@@ -59,6 +62,7 @@ fn this_machine() -> DoctorInputs {
                 channels: 34,
                 detail: "PawnIO 2.2.0, IntelMSR from PawnIO.Modules 0.2.12".to_owned(),
             },
+            last_bug_check: LastBugCheck::None,
         },
     }
 }
@@ -76,7 +80,7 @@ fn verdict(inputs: &DoctorInputs, name: &str) -> Verdict {
 }
 
 #[test]
-fn this_machine_warns_only_about_the_small_dumps() {
+fn this_machine_warns_about_the_small_dumps_and_the_room_for_the_dump() {
     let report = DoctorReport::of(&this_machine());
     let warnings: Vec<&str> = report
         .checks
@@ -84,7 +88,11 @@ fn this_machine_warns_only_about_the_small_dumps() {
         .filter(|check| check.verdict != Verdict::Ok)
         .map(|check| check.name)
         .collect();
-    assert_eq!(warnings, vec!["Small dumps kept"], "{report}");
+    assert_eq!(
+        warnings,
+        vec!["Small dumps kept", ROOM],
+        "a 9.5 GiB page file can't hold a dump of 64 GiB of memory: {report}"
+    );
     let key = find(&report, "Crash key");
     assert!(
         key.found
@@ -167,59 +175,172 @@ fn small_dumps_kept_warns_at_the_default_or_fewer() {
     }
 }
 
+const ROOM: &str = "Room for the dump";
+
+/// `DumpFileSize` for 64 GiB of memory: memory plus 257 MiB.
+const ROOM_MIB: u32 = 65_536 + 257;
+
 #[test]
 fn no_page_file_on_the_boot_volume_fails() {
-    let name = "Page file for the dump";
     let mut inputs = this_machine();
     inputs.machine.paging_files[0].path = r"D:\pagefile.sys".to_owned();
     let report = DoctorReport::of(&inputs);
-    assert_eq!(find(&report, name).verdict, Verdict::Fail, "only on D:");
+    assert_eq!(find(&report, ROOM).verdict, Verdict::Fail, "only on D:");
     assert!(
-        find(&report, name).found.contains(r"only D:\pagefile.sys"),
+        find(&report, ROOM).found.contains(r"only D:\pagefile.sys"),
         "{report}"
     );
     inputs.machine.paging_files.clear();
-    assert_eq!(verdict(&inputs, name), Verdict::Fail, "no page file");
+    assert_eq!(verdict(&inputs, ROOM), Verdict::Fail, "no page file");
     inputs.dump.dedicated_dump_file = Some(PathBuf::from(r"D:\dedicated.sys"));
-    assert_eq!(verdict(&inputs, name), Verdict::Ok, "a dedicated dump file");
+    assert_eq!(
+        verdict(&inputs, ROOM),
+        Verdict::Warn,
+        "a dedicated dump file Windows sizes"
+    );
+    inputs.dump.dump_file_size_mib = Some(ROOM_MIB);
+    let report = DoctorReport::of(&inputs);
+    let room = find(&report, ROOM);
+    assert_eq!(
+        (room.verdict, room.fix.as_deref()),
+        (Verdict::Warn, Some("restart Windows")),
+        "set, but Windows creates the file only at boot: {room:?}"
+    );
+    assert!(room.changes.is_empty(), "nothing left for --fix: {room:?}");
+    inputs.machine.dedicated_dump_bytes = Some(u64::from(ROOM_MIB) << 20);
+    assert_eq!(
+        verdict(&inputs, ROOM),
+        Verdict::Ok,
+        "a dedicated dump file as large as memory plus 257 MiB"
+    );
+    inputs.machine.dedicated_dump_bytes = Some(8 * GIB);
+    let report = DoctorReport::of(&inputs);
+    let room = find(&report, ROOM);
+    assert_eq!(
+        (room.verdict, room.fix.as_deref()),
+        (Verdict::Warn, Some("restart Windows")),
+        "DumpFileSize was raised since the boot, or Windows didn't follow it: {room:?}"
+    );
+    inputs.machine.dedicated_dump_bytes = None;
+    inputs.dump.crash_dump_enabled = Some(3);
+    inputs.dump.dedicated_dump_file = None;
+    assert_eq!(
+        verdict(&inputs, ROOM),
+        Verdict::Fail,
+        "a small dump needs a page file too"
+    );
+    inputs.dump.crash_dump_enabled = Some(0);
+    assert_eq!(verdict(&inputs, ROOM), Verdict::Ok, "no dump needs nothing");
 }
 
 #[test]
-fn a_kernel_dump_needs_a_page_file_past_the_kernel_pools() {
-    let name = "Page file for the dump";
+fn a_kernel_dump_needs_room_for_all_of_memory() {
     let mut inputs = this_machine();
     inputs.dump.crash_dump_enabled = Some(2);
     inputs.machine.paging_files[0].sizing = PagingFileSizing::Custom {
         initial_mib: 1024,
         max_mib: 1024,
     };
-    inputs.machine.paging_files[0].size = Some(GIB);
-    assert_eq!(
-        verdict(&inputs, name),
-        Verdict::Fail,
-        "1 GiB under 2 GiB of pools"
-    );
-    inputs.machine.paging_files[0].size = Some(3 * GIB);
-    assert_eq!(
-        verdict(&inputs, name),
-        Verdict::Warn,
-        "3 GiB, under twice the pools"
-    );
-    inputs.machine.paging_files[0].size = Some(4 * GIB);
-    assert_eq!(verdict(&inputs, name), Verdict::Ok, "twice the pools");
+    for (size, expected, why) in [
+        (GIB, Verdict::Fail, "1 GiB under 2 GiB of pools"),
+        (3 * GIB, Verdict::Warn, "3 GiB, past the pools"),
+        (
+            10 * GIB,
+            Verdict::Warn,
+            "this machine's 9.5 GiB page file was too small for its 0xE2 dump",
+        ),
+        (
+            64 * GIB,
+            Verdict::Warn,
+            "exactly memory is short of the header",
+        ),
+        (64 * GIB + (257 << 20), Verdict::Ok, "memory plus 257 MiB"),
+    ] {
+        inputs.machine.paging_files[0].size = Some(size);
+        assert_eq!(verdict(&inputs, ROOM), expected, "{why}");
+    }
     inputs.dump.crash_dump_enabled = Some(7);
     inputs.machine.paging_files[0].size = Some(GIB);
     inputs.machine.paging_files[0].sizing = PagingFileSizing::SystemManaged;
     assert_eq!(
-        verdict(&inputs, name),
-        Verdict::Warn,
-        "automatic grows a system-managed page file after a crash"
+        verdict(&inputs, ROOM),
+        Verdict::Fail,
+        "a system-managed page file grows only after a crash whose dump didn't fit"
+    );
+}
+
+#[test]
+fn too_little_room_plans_a_dedicated_dump_file_when_the_drive_has_twice_it_free() {
+    let mut inputs = this_machine();
+    let report = DoctorReport::of(&inputs);
+    let room = find(&report, ROOM);
+    assert_eq!(
+        room.changes
+            .iter()
+            .map(|change| (change.value.as_str(), change.new.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                "DedicatedDumpFile",
+                RegistryData::String(r"C:\DedicatedDump.sys".to_owned())
+            ),
+            ("DumpFileSize", RegistryData::Dword(ROOM_MIB)),
+        ],
+        "{room:?}"
+    );
+    let fix = room.fix.as_deref().unwrap_or_default();
+    assert!(
+        fix.contains("blackbox doctor --fix")
+            && fix.contains("/v DedicatedDumpFile /t REG_SZ")
+            && fix.contains(&format!("/v DumpFileSize /t REG_DWORD /d {ROOM_MIB}")),
+        "{fix}"
+    );
+    inputs.machine.dump_volume_free = Some(100 * GIB);
+    let report = DoctorReport::of(&inputs);
+    let room = find(&report, ROOM);
+    assert!(
+        room.changes.is_empty(),
+        "100 GiB free is under twice the file"
+    );
+    assert!(
+        room.fix
+            .as_deref()
+            .is_some_and(|fix| fix.contains("free 128.5 GiB on C:")),
+        "{room:?}"
+    );
+    inputs.machine.dump_volume_free = Some(500 * GIB);
+    inputs.dump.dedicated_dump_file = Some(PathBuf::from(r"C:\mine.sys"));
+    inputs.dump.dump_file_size_mib = Some(4096);
+    let report = DoctorReport::of(&inputs);
+    let room = find(&report, ROOM);
+    assert_eq!(room.verdict, Verdict::Warn, "4 GiB, past the pools");
+    assert_eq!(
+        room.changes
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        vec![format!(
+            r"HKLM\SYSTEM\CurrentControlSet\Control\CrashControl\DumpFileSize: 4096 -> {ROOM_MIB} (REG_DWORD)"
+        )],
+        "an existing dedicated dump file is only resized"
+    );
+    inputs.dump.dedicated_dump_file = Some(PathBuf::from(r"E:\mine.sys"));
+    let report = DoctorReport::of(&inputs);
+    let room = find(&report, ROOM);
+    assert!(
+        room.changes.is_empty(),
+        "another drive's free space is unknown"
+    );
+    assert!(
+        room.fix.as_deref().is_some_and(|fix| fix.contains(&format!(
+            "/v DumpFileSize /t REG_DWORD /d {ROOM_MIB} /f` elevated, with 64.3 GiB free on E:"
+        ))),
+        "{room:?}"
     );
 }
 
 #[test]
 fn a_complete_dump_needs_memory_plus_257_mib() {
-    let name = "Page file for the dump";
     let mut inputs = this_machine();
     inputs.dump.crash_dump_enabled = Some(1);
     inputs.machine.paging_files[0].sizing = PagingFileSizing::Custom {
@@ -228,19 +349,65 @@ fn a_complete_dump_needs_memory_plus_257_mib() {
     };
     inputs.machine.paging_files[0].size = Some(64 * GIB);
     assert_eq!(
-        verdict(&inputs, name),
+        verdict(&inputs, ROOM),
         Verdict::Fail,
         "exactly memory is short"
     );
     inputs.machine.paging_files[0].size = Some(64 * GIB + (257 << 20));
-    assert_eq!(verdict(&inputs, name), Verdict::Ok, "memory plus 257 MiB");
+    assert_eq!(verdict(&inputs, ROOM), Verdict::Ok, "memory plus 257 MiB");
     inputs.machine.paging_files[0].sizing = PagingFileSizing::SystemManaged;
     inputs.machine.paging_files[0].size = Some(GIB);
     assert_eq!(
-        verdict(&inputs, name),
+        verdict(&inputs, ROOM),
         Verdict::Ok,
         "system-managed grows at boot"
     );
+}
+
+#[test]
+fn the_last_dump_fails_while_it_was_cut_short_and_the_room_is_still_short() {
+    let name = "Last crash dump";
+    let mut inputs = this_machine();
+    assert_eq!(verdict(&inputs, name), Verdict::Ok, "no bug check yet");
+    inputs.machine.last_bug_check = LastBugCheck::Seen {
+        incident: 65,
+        dump_failed: None,
+    };
+    assert_eq!(verdict(&inputs, name), Verdict::Ok, "written");
+    inputs.machine.last_bug_check = LastBugCheck::Seen {
+        incident: 65,
+        dump_failed: Some(
+            "volmgr 161: Dump file creation failed due to error during dump creation.".to_owned(),
+        ),
+    };
+    let report = DoctorReport::of(&inputs);
+    let last = find(&report, name);
+    assert_eq!(last.verdict, Verdict::Fail, "{report}");
+    assert!(
+        last.found.starts_with("incident #65: volmgr 161"),
+        "{last:?}"
+    );
+    assert_eq!(last.fix, find(&report, ROOM).fix, "the room's fix");
+    assert!(
+        last.changes.is_empty(),
+        "the room check carries the changes"
+    );
+    inputs.dump.dedicated_dump_file = Some(PathBuf::from(r"C:\DedicatedDump.sys"));
+    inputs.dump.dump_file_size_mib = Some(ROOM_MIB);
+    assert_eq!(
+        verdict(&inputs, name),
+        Verdict::Fail,
+        "until the restart creates the file, a dump still goes through the page file"
+    );
+    inputs.machine.dedicated_dump_bytes = Some(u64::from(ROOM_MIB) << 20);
+    let report = DoctorReport::of(&inputs);
+    assert_eq!(
+        find(&report, name).verdict,
+        Verdict::Warn,
+        "the room is fixed, but only the next crash proves it: {report}"
+    );
+    inputs.machine.last_bug_check = LastBugCheck::Unreadable("locked".to_owned());
+    assert_eq!(verdict(&inputs, name), Verdict::Warn, "unreadable");
 }
 
 #[test]
@@ -315,11 +482,11 @@ fn a_missing_debugger_and_a_full_disk_warn() {
         Verdict::Warn,
         "no cdb"
     );
-    inputs.machine.dump_volume_free = Some(GIB);
+    inputs.machine.dump_volume_free = Some(32 * GIB);
     assert_eq!(
         verdict(&inputs, "Free space for MEMORY.DMP"),
         Verdict::Warn,
-        "1 GiB under twice the kernel pools"
+        "32 GiB under the 64 GiB of memory a dump can hold"
     );
     inputs.machine.dump_volume_free = None;
     assert_eq!(
@@ -421,5 +588,5 @@ fn a_missing_pawnio_names_the_install_command_and_what_it_adds() {
         "{}",
         check.meaning
     );
-    assert_eq!(check.change, None, "doctor --fix installs no driver");
+    assert!(check.changes.is_empty(), "doctor --fix installs no driver");
 }
