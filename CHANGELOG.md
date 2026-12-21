@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/265866/blackbox/compare/v0.4.0...v0.5.0) - 2026-12-21
+
+### Added
+
+- *(doctor)* choose the crash key and show it in status ([#30](https://github.com/265866/blackbox/pull/30))
+- *(doctor)* check room for a whole dump and set a dedicated dump file ([#28](https://github.com/265866/blackbox/pull/28))
+
 ## [0.4.0](https://github.com/265866/blackbox/compare/v0.3.0...v0.4.0) - 2026-12-13
 
 ### Added
