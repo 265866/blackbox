@@ -67,7 +67,7 @@ pub use board_worker::run_board_worker;
 pub use console_stop::stop_on_console_events;
 pub use crash_settings::{
     apply_registry_change, crash_evidence_sources, dump_settings, keyboard_crash_settings,
-    registry_dword, restore_registry_value,
+    registry_data, restore_registry_value,
 };
 pub use d3dkmt_source::D3dkmtSource;
 pub use data_dir::{

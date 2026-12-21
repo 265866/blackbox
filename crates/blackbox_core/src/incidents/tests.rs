@@ -12,6 +12,7 @@ use rusqlite::{Connection, ffi};
 
 use crate::channel::{Channel, ChannelId, Prominence};
 use crate::decode::{EventMessage, EventRecord, NoMessages};
+use crate::doctor::LastBugCheck;
 use crate::dumps::{ArchiveKind, NewArchivedFile};
 use crate::incidents::{
     BootPass, CapturedEvent, Incident, IncidentClass, IncidentReport, Store, StoreAccess,
@@ -404,6 +405,94 @@ fn a_bug_check_whose_dump_failed_has_no_dump() {
         Some(IncidentClass::BugCheckWithoutDump),
         "{incidents:?}"
     );
+}
+
+/// The crash key's bug check on the machine this was built on: Windows stopped writing
+/// `MEMORY.DMP` at 40% and logged volmgr 161 at the next boot, and `show` listed the cut-off file
+/// as if it were whole.
+#[test]
+fn a_crash_key_dump_that_failed_is_marked_incomplete() {
+    let dir = scratch("manual-dump-failed");
+    let mut store = open(&dir);
+    let fields = restart_fields(0xe2, "0x0", ZERO_RESTART, "false");
+    let failed = Fixture {
+        provider: "volmgr",
+        id: 161,
+        level: 2,
+        time: "2026-12-01T12:00:04.0000000Z",
+        record: 103,
+        data: "<Data>\\Device\\HarddiskVolume3</Data><Data>0x00000052</Data>",
+    };
+    let bug_check = Fixture {
+        provider: "Microsoft-Windows-WER-SystemErrorReporting",
+        id: 1001,
+        level: 2,
+        time: "2026-12-01T12:00:20.0000000Z",
+        record: 104,
+        data: "<Data Name='param1'>0x000000e2 (0x0000000000000000, 0x0000000000000000, \
+               0x0000000000000000, 0x0000000000000000)</Data>\
+               <Data Name='param2'>C:\\Windows\\MEMORY.DMP</Data>\
+               <Data Name='param3'>00000000-0000-0000-0000-000000000002</Data>",
+    };
+    Timeline {
+        before: &[],
+        after: &[restart(&fields), failed, bug_check],
+    }
+    .store(&mut store);
+    store
+        .classify_boots(&pass(None, NOW))
+        .expect("the boots classify");
+    let incidents = store.incidents(None).expect("incidents list");
+    let [incident] = incidents.as_slice() else {
+        panic!("one incident for the crash: {incidents:?}");
+    };
+    assert_eq!(incident.class, IncidentClass::ManualCrash, "{incident:?}");
+    assert!(incident.class.is_bug_check(), "the crash key bug checks");
+    store
+        .record_archived(
+            &NewArchivedFile {
+                kind: ArchiveKind::MemoryDump,
+                source: r"C:\Windows\MEMORY.DMP".to_owned(),
+                stored: None,
+                size: 10,
+                modified: at("2026-12-01T12:00:06Z"),
+                hash: format!("{:064}", 7),
+                hashed_bytes: Some(64 << 20),
+                note: None,
+            },
+            at(NOW),
+        )
+        .expect("records");
+    store.link_archived_files().expect("links");
+    let detail = store.detail(incident.id).expect("reads").expect("exists");
+    let text = IncidentReport {
+        detail: &detail,
+        zone: &UtcOffset::UTC,
+        sample_options: &TailOptions::default(),
+    }
+    .to_string();
+    assert!(
+        text.contains("  MEMORY.DMP C:\\Windows\\MEMORY.DMP")
+            && text.contains("    Incomplete: volmgr 161 says Windows couldn't finish writing it"),
+        "{text}"
+    );
+    assert_eq!(
+        LastBugCheck::of(&detail),
+        LastBugCheck::Seen {
+            incident: incident.id,
+            dump_failed: Some(format!(
+                "volmgr 161: {}",
+                detail
+                    .events
+                    .iter()
+                    .find(|event| event.record.event_id == 161)
+                    .map_or_default(|event| event.summary.clone())
+            )),
+        },
+        "doctor's last dump check reads the same event"
+    );
+    drop(store);
+    fs::remove_dir_all(&dir).expect("the test directory should be removable");
 }
 
 #[test]

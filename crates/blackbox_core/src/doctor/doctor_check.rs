@@ -15,8 +15,8 @@ pub struct DoctorCheck {
     pub meaning: String,
     /// The exact change that fixes it, when it isn't fine.
     pub fix: Option<String>,
-    /// The `CrashControl` value `doctor --fix` sets for it, when it sets one.
-    pub change: Option<RegistryChange>,
+    /// The registry values `doctor --fix` sets for it, when it sets any.
+    pub changes: Vec<RegistryChange>,
 }
 
 /// How a check came out.

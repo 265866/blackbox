@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::doctor::paging_file::PagingFile;
+use crate::incidents::{EventKind, IncidentDetail};
 use crate::status_report::WriterPresence;
 
 /// What `doctor` reads about the machine besides the dump and crash key settings.
@@ -15,6 +16,9 @@ pub struct MachineFacts {
     pub system_drive: String,
     /// The page files Windows uses now.
     pub paging_files: Vec<PagingFile>,
+    /// The size of the file `DedicatedDumpFile` names, when it exists: Windows creates it at
+    /// boot, so a value set since the last boot names no file yet.
+    pub dedicated_dump_bytes: Option<u64>,
     /// The free bytes on the volume of `DumpFile`.
     pub dump_volume_free: Option<u64>,
     /// The blackbox service.
@@ -25,6 +29,49 @@ pub struct MachineFacts {
     pub debugger: Option<PathBuf>,
     /// Whether the recorder can read CPU registers through the `PawnIO` driver.
     pub pawnio: PawnioState,
+    /// The newest bug check the incident database holds, and whether its dump was written.
+    pub last_bug_check: LastBugCheck,
+}
+
+/// The newest bug check the incident database holds, which shows whether a dump on this machine
+/// was written in full the last time one was needed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LastBugCheck {
+    /// There is no incident database, or it holds no bug check.
+    None,
+    /// The incident database couldn't be read.
+    Unreadable(String),
+    /// The newest bug check incident.
+    Seen {
+        /// Its number, which `blackbox show` takes.
+        incident: i64,
+        /// The volmgr event that says its dump couldn't be written, such as
+        /// `volmgr 161: Dump file creation failed due to error during dump creation.`, or
+        /// `None` when no such event belongs to it.
+        dump_failed: Option<String>,
+    },
+}
+
+impl LastBugCheck {
+    /// What `detail`, the newest bug check incident, says about its dump: whether a volmgr 161
+    /// or 46 event belongs to it.
+    #[must_use]
+    pub fn of(detail: &IncidentDetail) -> Self {
+        let dump_failed = detail
+            .events
+            .iter()
+            .find(|event| event.kind == EventKind::DumpFailed)
+            .map(|event| {
+                format!(
+                    "{} {}: {}",
+                    event.record.provider, event.record.event_id, event.summary
+                )
+            });
+        Self::Seen {
+            incident: detail.incident.id,
+            dump_failed,
+        }
+    }
 }
 
 /// What `doctor` found about the optional `PawnIO` driver.

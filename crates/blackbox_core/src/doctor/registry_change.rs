@@ -4,17 +4,47 @@ use crate::doctor::crash_key::CrashKeySetting;
 use crate::doctor::doctor_report::{DoctorInputs, DoctorReport};
 use crate::doctor::keyboard_driver::KeyboardDriver;
 
-/// One `DWORD` value `doctor --fix` sets under `HKEY_LOCAL_MACHINE`, with the value it replaces.
+/// The data of a registry value `doctor --fix` sets or puts back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegistryData {
+    /// A `REG_DWORD`.
+    Dword(u32),
+    /// A `REG_SZ`, such as a path.
+    String(String),
+}
+
+impl RegistryData {
+    /// The registry type's name, as `reg add` takes it.
+    #[must_use]
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Self::Dword(_) => "REG_DWORD",
+            Self::String(_) => "REG_SZ",
+        }
+    }
+}
+
+impl Display for RegistryData {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Dword(value) => write!(f, "{value}"),
+            Self::String(text) => f.write_str(text),
+        }
+    }
+}
+
+/// One value `doctor --fix` sets under `HKEY_LOCAL_MACHINE`, with the value it replaces.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistryChange {
     /// The key, under `HKEY_LOCAL_MACHINE`.
     pub key: String,
     /// The value's name.
     pub value: String,
-    /// What it holds now, `None` when it isn't set.
+    /// The `DWORD` it holds now, `None` when it isn't set. `--fix` sets a string value only
+    /// when it isn't set, so the undo record holds numbers alone.
     pub previous: Option<u32>,
     /// What `--fix` sets it to.
-    pub new: u32,
+    pub new: RegistryData,
 }
 
 /// Whether `doctor --fix` turns on the crash key.
@@ -28,15 +58,26 @@ pub enum CrashKeyFix {
 }
 
 impl RegistryChange {
-    /// The changes `doctor --fix` makes for what `inputs` found: the `CrashControl` change each
-    /// of [`DoctorReport::of`]'s checks carries, and with [`CrashKeyFix::EnableDefault`] the
+    /// The change that sets the `DWORD` `key\value` from `previous` to `new`.
+    #[must_use]
+    pub fn dword(key: &str, value: &str, previous: Option<u32>, new: u32) -> Self {
+        Self {
+            key: key.to_owned(),
+            value: value.to_owned(),
+            previous,
+            new: RegistryData::Dword(new),
+        }
+    }
+
+    /// The changes `doctor --fix` makes for what `inputs` found: the changes each of
+    /// [`DoctorReport::of`]'s checks carries, and with [`CrashKeyFix::EnableDefault`] the
     /// default crash key. Nothing else, and never a deletion.
     #[must_use]
     pub fn plan(inputs: &DoctorInputs, crash_key: CrashKeyFix) -> Vec<Self> {
         let mut changes: Vec<Self> = DoctorReport::of(inputs)
             .checks
             .into_iter()
-            .filter_map(|check| check.change)
+            .flat_map(|check| check.changes)
             .collect();
         let configured = inputs
             .keyboards
@@ -50,12 +91,12 @@ impl RegistryChange {
                         KeyboardDriver::Kbdhid | KeyboardDriver::I8042prt
                     )
                 {
-                    changes.push(Self {
-                        key: keyboard.driver.parameters_key(),
-                        value: "CrashOnCtrlScroll".to_owned(),
-                        previous: keyboard.crash_on_ctrl_scroll,
-                        new: 1,
-                    });
+                    changes.push(Self::dword(
+                        &keyboard.driver.parameters_key(),
+                        "CrashOnCtrlScroll",
+                        keyboard.crash_on_ctrl_scroll,
+                        1,
+                    ));
                 }
             }
         }
@@ -70,8 +111,11 @@ impl Display for RegistryChange {
             .map_or_else(|| "not set".to_owned(), |value| value.to_string());
         write!(
             f,
-            r"HKLM\{}\{}: {previous} -> {} (REG_DWORD)",
-            self.key, self.value, self.new
+            r"HKLM\{}\{}: {previous} -> {} ({})",
+            self.key,
+            self.value,
+            self.new,
+            self.new.type_name()
         )
     }
 }
@@ -85,7 +129,11 @@ mod tests {
     use crate::doctor::doctor_report::DoctorInputs;
     use crate::doctor::dump_settings::DumpSettings;
     use crate::doctor::keyboard_driver::KeyboardDriver;
-    use crate::doctor::machine_facts::{MachineFacts, PawnioState, RecorderState, ServiceState};
+    use crate::doctor::machine_facts::{
+        LastBugCheck, MachineFacts, PawnioState, RecorderState, ServiceState,
+    };
+
+    const GIB: u64 = 1 << 30;
 
     fn inputs(dump: DumpSettings, keyboards: Vec<KeyboardCrashSettings>) -> DoctorInputs {
         DoctorInputs {
@@ -96,11 +144,13 @@ mod tests {
                 kernel_bytes: None,
                 system_drive: "C:".to_owned(),
                 paging_files: Vec::new(),
+                dedicated_dump_bytes: None,
                 dump_volume_free: None,
                 service: ServiceState::NotInstalled,
                 recorder: RecorderState::NoRing(PathBuf::from("ring.bin")),
                 debugger: None,
                 pawnio: PawnioState::NotInstalled,
+                last_bug_check: LastBugCheck::None,
             },
         }
     }
@@ -123,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn this_machines_settings_need_only_more_small_dumps() {
+    fn settings_as_recommended_need_only_more_small_dumps() {
         let dump = DumpSettings {
             crash_dump_enabled: Some(7),
             always_keep_memory_dump: Some(1),
@@ -134,7 +184,7 @@ mod tests {
         assert_eq!(
             values(&changes),
             vec!["MinidumpsCount Some(5) -> 50"],
-            "only MinidumpsCount"
+            "only MinidumpsCount, since memory is unknown"
         );
     }
 
@@ -175,6 +225,34 @@ mod tests {
                 "CrashDumpEnabled {value}"
             );
         }
+    }
+
+    #[test]
+    fn a_dump_without_room_gets_a_dedicated_dump_file() {
+        let dump = DumpSettings {
+            crash_dump_enabled: Some(7),
+            minidumps_count: Some(50),
+            always_keep_memory_dump: Some(1),
+            dump_file: PathBuf::from(r"C:\Windows\MEMORY.DMP"),
+            ..DumpSettings::default()
+        };
+        let mut inputs = inputs(dump, Vec::new());
+        inputs.machine.ram_bytes = Some(64 * GIB);
+        inputs.machine.dump_volume_free = Some(248 * GIB);
+        let changes = RegistryChange::plan(&inputs, CrashKeyFix::Leave);
+        assert_eq!(
+            changes.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            vec![
+                r"HKLM\SYSTEM\CurrentControlSet\Control\CrashControl\DedicatedDumpFile: not set -> C:\DedicatedDump.sys (REG_SZ)",
+                r"HKLM\SYSTEM\CurrentControlSet\Control\CrashControl\DumpFileSize: not set -> 65793 (REG_DWORD)",
+            ],
+            "memory plus 257 MiB on the dump's drive"
+        );
+        inputs.machine.dump_volume_free = Some(100 * GIB);
+        assert!(
+            RegistryChange::plan(&inputs, CrashKeyFix::Leave).is_empty(),
+            "under twice the file's size free"
+        );
     }
 
     #[test]

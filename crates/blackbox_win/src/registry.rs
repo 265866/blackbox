@@ -1,8 +1,10 @@
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS};
+use windows_sys::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_SUCCESS,
+};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD,
     RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteKeyValueW, RegEnumKeyExW,
     RegGetValueW, RegOpenKeyExW, RegSetKeyValueW,
 };
@@ -181,6 +183,42 @@ pub(crate) fn set_dword(key: &str, value: &str, data: u32) -> Result<(), WinErro
             REG_DWORD,
             bytes.as_ptr().cast(),
             4,
+        )
+    };
+    if status == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(WinError::from_code("RegSetKeyValueW", status))
+    }
+}
+
+/// Sets the `REG_SZ` `HKEY_LOCAL_MACHINE\{key}\{value}` to `data`, creating the value.
+///
+/// # Errors
+///
+/// Returns the error of `RegSetKeyValueW`, such as access denied without elevation, and
+/// `ERROR_INVALID_PARAMETER` for text too long for a registry value.
+#[expect(unsafe_code, reason = "RegSetKeyValueW is a Win32 call")]
+pub(crate) fn set_string(key: &str, value: &str, data: &str) -> Result<(), WinError> {
+    let key = wide::wide(key.as_ref());
+    let value = wide::wide(value.as_ref());
+    let text = wide::wide(data.as_ref());
+    let Ok(bytes) = u32::try_from(text.len() * 2) else {
+        return Err(WinError::from_code(
+            "RegSetKeyValueW",
+            ERROR_INVALID_PARAMETER,
+        ));
+    };
+    // SAFETY: Both names are NUL-terminated, and the data is `bytes` bytes of UTF-16 text with
+    // its NUL, as REG_SZ takes it.
+    let status = unsafe {
+        RegSetKeyValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            REG_SZ,
+            text.as_ptr().cast(),
+            bytes,
         )
     };
     if status == ERROR_SUCCESS {

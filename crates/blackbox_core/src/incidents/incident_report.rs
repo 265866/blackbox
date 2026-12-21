@@ -1,7 +1,8 @@
 use std::fmt::{self, Display, Formatter};
 use std::time::Duration;
 
-use crate::dumps::{AnalysisResult, ArchivedFileLine, DumpAnalysis};
+use crate::dumps::{AnalysisResult, ArchiveKind, ArchivedFileLine, DumpAnalysis};
+use crate::incidents::event_kind::EventKind;
 use crate::incidents::incident::{Incident, IncidentDetail};
 use crate::incidents::incident_class::IncidentClass;
 use crate::incidents::span::Span;
@@ -172,6 +173,10 @@ impl IncidentReport<'_> {
             );
         }
         writeln!(f, "Crash archive:")?;
+        let failed = detail
+            .events
+            .iter()
+            .find(|event| event.kind == EventKind::DumpFailed);
         for file in &detail.files {
             write!(
                 f,
@@ -181,6 +186,17 @@ impl IncidentReport<'_> {
                     zone: self.zone
                 }
             )?;
+            if let Some(failed) = failed
+                && file.kind == ArchiveKind::MemoryDump
+            {
+                writeln!(
+                    f,
+                    "    Incomplete: {} {} says Windows couldn't finish writing it, so it holds \
+                     only part of the kernel's memory and the debugger may misread it. `blackbox \
+                     doctor` checks the room a dump has.",
+                    failed.record.provider, failed.record.event_id
+                )?;
+            }
         }
         Ok(())
     }

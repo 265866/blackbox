@@ -539,17 +539,40 @@ values:
 | Check | Read from |
 | --- | --- |
 | Dump type, restart, `AlwaysKeepMemoryDump`, `MinidumpsCount`, dump paths, dedicated dump file | `HKLM\SYSTEM\CurrentControlSet\Control\CrashControl`, as Microsoft's "Memory dump file options" documents it |
-| Page file | `ExistingPageFiles` and `PagingFiles` under `Session Manager\Memory Management`; each page file's size from its directory entry; installed memory from `GlobalMemoryStatusEx`; the kernel's pools from `GetPerformanceInfo` |
+| Room for the dump | `DedicatedDumpFile` and `DumpFileSize`; `ExistingPageFiles` and `PagingFiles` under `Session Manager\Memory Management`; each page file's size from its directory entry; installed memory from `GlobalMemoryStatusEx`; the kernel's pools from `GetPerformanceInfo` |
+| Last crash dump | The newest bug check incident in `blackbox.db` and whether a volmgr 161 or 46 event belongs to it |
 | Crash key | `CrashOnCtrlScroll` under each of `kbdhid`, `i8042prt` and `hyperkbd`'s `Parameters`, and `Dump1Keys` and `Dump2Key` under their `crashdump` keys |
 | Service, recorder, debugger, free space | The service control manager, the ring's newest sample and its writer lock, the debugger search below, `GetDiskFreeSpaceExW` on the dump's volume |
 | PawnIO CPU sensors | `blackbox.conf`, then the same steps the recorder takes to open the PawnIO sources: opening the device and, when that works, starting a worker and reading its handshake, after which the worker is stopped. Without elevation the device refuses the open, which is expected, since the service runs as SYSTEM |
 
 A complete dump needs a page file of memory plus 257 MiB, as Microsoft's page file sizing guide
-says. A kernel or automatic dump needs room for the kernel's memory, which no API reports
-whole, so the check compares the page file with the kernel's paged and nonpaged pools now, which
-the dump holds with the rest: twice the pools passes, more than the pools warns, and less fails.
-An automatic dump with a system-managed page file only warns, since Windows grows the page file
-after a crash whose dump didn't fit, losing that crash's dump.
+says. A kernel or automatic dump needs room for the kernel's memory, which no API reports before
+a crash. The check once compared the page file with twice the kernel's paged and nonpaged pools,
+and that passed a 9.5 GiB page file on a machine with 64 GiB of memory and 2.2 GiB of pools whose
+crash key dump then stopped at 40%, 7.4 GiB in, with volmgr 161 at the next boot. The pools are
+only part of what a kernel dump holds. So a kernel or automatic dump now passes only with room for
+memory plus 257 MiB, the most any dump can hold; less warns, and less than the pools fails. A
+system-managed page file grows only after a crash whose dump didn't fit, losing that crash's
+dump, so it warns too.
+
+The fix is a dedicated dump file, which backs the dump in place of the page file and pages
+nothing: `DedicatedDumpFile` names it and `DumpFileSize` sets its size in MiB, and Windows
+creates it at the next boot. `--fix` puts it at the root of the drive of `DumpFile`, as
+`DedicatedDump.sys`, sized memory plus 257 MiB, and only when that drive has twice that free:
+Windows copies the dump out of it into `DumpFile` at the boot after a crash, and Microsoft's
+KB957517 says that copy fails on one volume with less free than twice memory. A dedicated dump
+file left to Windows' size, with `DumpFileSize` unset or 0, warns, since Windows sizes it as it
+would a page file. One already set on another drive is left for you to resize, with the size to
+set, since `doctor` reads only the free space of the dump's drive. The check counts the file at its
+size on disk, not the size `DumpFileSize` asks for: Windows creates the file only at boot, so until
+the restart after `--fix` a dump still goes through the page file, and the check warns with
+"restart Windows".
+
+The settings only predict a dump. The last crash dump check reads what happened: the newest bug
+check incident, and the volmgr 161 or 46 event Windows logs at the next boot when it couldn't
+write the dump in full. That fails while the room is short, and warns once the room is fixed,
+since only the next crash shows the fix works. `show` marks a `MEMORY.DMP` of such an incident
+incomplete, since the debugger reads a cut-off dump without saying so.
 
 `Dump2Key` is an index into the keyboard drivers' `keyToScanTbl`, which Microsoft prints in
 "Forcing a system crash from the keyboard"; `blackbox_core` holds that table as printed, and names
@@ -559,12 +582,15 @@ set read as the `E0`-prefixed code. Index 15 is scan code `0x0E`, Backspace, and
 
 `doctor --fix` changes only `CrashDumpEnabled` (to automatic, when it is none, small or
 undocumented), `MinidumpsCount` (to 50, when Windows keeps its default 5 or fewer),
-`AlwaysKeepMemoryDump` (to 1) and, with `--crash-key` when no driver has a crash key configured,
+`AlwaysKeepMemoryDump` (to 1), `DedicatedDumpFile` and `DumpFileSize` (as above, when the room for
+the dump is short) and, with `--crash-key` when no driver has a crash key configured,
 `CrashOnCtrlScroll` 1 for `kbdhid` and `i8042prt`. It needs elevation, prints each change with
 the value it replaces, asks on the console unless `--yes`, writes the replaced values to
-`doctor-undo.txt` before the first change, and reads each value back after setting it. A second
-`--fix` keeps the value the first one replaced, so `--undo` returns to what was there before
-either. `--undo` sets each value back, or removes one that wasn't set, then renames the record to
+`doctor-undo.txt` before the first change, and reads each value back after setting it. It sets
+`DedicatedDumpFile` only when it isn't set, so the record holds numbers alone, and `--undo`
+removes it again and names the file, which Windows leaves on disk. A second `--fix` keeps the
+value the first one replaced, so `--undo` returns to what was there before either. `--undo` sets
+each value back, or removes one that wasn't set, then renames the record to
 `doctor-undo.undone.txt`. It refuses a record that names any value but these, so it changes
 nothing `--fix` couldn't have. Microsoft says each of these values takes effect at the next restart.
 

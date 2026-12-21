@@ -141,6 +141,19 @@ impl IncidentClass {
         Some(class)
     }
 
+    /// Whether this class is a bug check, which writes a crash dump when the dump settings allow
+    /// one.
+    #[must_use]
+    pub fn is_bug_check(self) -> bool {
+        matches!(
+            self,
+            Self::BugCheckWithDump
+                | Self::BugCheckWithoutDump
+                | Self::ManualCrash
+                | Self::PowerButtonBugCheck
+        )
+    }
+
     /// Whether this class ends a Windows session, as opposed to a failure Windows survived.
     #[must_use]
     pub fn ends_session(self) -> bool {

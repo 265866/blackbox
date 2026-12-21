@@ -49,9 +49,10 @@ Microsoft. [Update checks](docs/install.md#update) contact GitHub and send the b
   kernel error reports into its own archive before Windows overwrites them, and runs the
   debugger's `!analyze -v` on each dump for its failure bucket and faulting module. See
   [Use blackbox](docs/usage.md#keep-and-analyze-the-dumps).
-- **Checks that a crash will leave evidence.** `blackbox doctor` checks the dump settings, page
-  file, crash key, service and debugger, prints the fix for each problem, and `--fix` applies the
-  dump settings it recommends. See [Use blackbox](docs/usage.md#check-that-a-crash-leaves-evidence).
+- **Checks that a crash will leave evidence.** `blackbox doctor` checks the dump settings, the
+  room a dump has, whether the last dump was written in full, the crash key, service and
+  debugger, prints the fix for each problem, and `--fix` applies the dump settings it recommends.
+  See [Use blackbox](docs/usage.md#check-that-a-crash-leaves-evidence).
 - **Checks motherboard sensors.** Run `blackbox doctor --probe` to see which voltages,
   temperatures and fan speeds the board exposes. Direct readings use PawnIO. Blackbox can also
   record values shared by HWiNFO. See [Motherboard sensors](docs/usage.md#motherboard-sensors).

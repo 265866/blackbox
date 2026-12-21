@@ -6,8 +6,8 @@ use crate::doctor::crash_key::{CrashKeySetting, KeyboardCrashSettings};
 use crate::doctor::doctor_check::{DoctorCheck, Verdict};
 use crate::doctor::dump_settings::{CRASH_CONTROL_KEY, DEFAULT_MINIDUMPS, DumpSettings, DumpType};
 use crate::doctor::machine_facts::{MachineFacts, PawnioState, RecorderState, ServiceState};
-use crate::doctor::paging_file::{self, PagingFile, PagingFileSizing};
 use crate::doctor::registry_change::RegistryChange;
+use crate::doctor::{dump_room, paging_file};
 use crate::incidents::Span;
 use crate::settings::SETTINGS_FILE;
 use crate::status_report::WriterPresence;
@@ -22,10 +22,6 @@ const AUTOMATIC_DUMP: u32 = 7;
 /// How old the recorder's newest sample may be while it records: it commits every 250 ms.
 const FRESH_SAMPLE: Duration = Duration::from_secs(5);
 
-/// What a complete memory dump needs beyond the size of memory: 1 MiB of header and up to
-/// 256 MiB of driver data, as Microsoft's page file sizing guide says.
-const COMPLETE_DUMP_EXTRA: u64 = 257 << 20;
-
 /// Everything `doctor` decides from: the dump settings, each keyboard driver's crash key values
 /// and what it read about the machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,7 +30,7 @@ pub struct DoctorInputs {
     pub dump: DumpSettings,
     /// Each keyboard driver's crash key values.
     pub keyboards: Vec<KeyboardCrashSettings>,
-    /// The page files, memory, disk space, service, recorder and debugger.
+    /// The page files, memory, disk space, service, recorder, debugger and last bug check.
     pub machine: MachineFacts,
 }
 
@@ -51,12 +47,15 @@ impl DoctorReport {
     pub fn of(inputs: &DoctorInputs) -> Self {
         let dump = &inputs.dump;
         let machine = &inputs.machine;
+        let room = dump_room::dump_room(dump, machine);
+        let last = dump_room::last_dump(&machine.last_bug_check, &room);
         Self {
             checks: vec![
                 dump_type(dump),
                 always_keep(dump),
                 minidumps_count(dump),
-                page_file(dump, machine),
+                room,
+                last,
                 crash_key(&inputs.keyboards),
                 service(&machine.service),
                 recorder(&machine.recorder),
@@ -90,21 +89,16 @@ impl Display for DoctorReport {
 }
 
 /// The `reg add` command that sets the `CrashControl` value `name` to `data`.
-fn reg_add(name: &str, data: u32) -> String {
+pub(super) fn reg_add(name: &str, data: u32) -> String {
     format!(r#"reg add "HKLM\{CRASH_CONTROL_KEY}" /v {name} /t REG_DWORD /d {data} /f"#)
 }
 
 /// The change that sets the `CrashControl` value `name` from `previous` to `new`.
 fn crash_control(name: &str, previous: Option<u32>, new: u32) -> RegistryChange {
-    RegistryChange {
-        key: CRASH_CONTROL_KEY.to_owned(),
-        value: name.to_owned(),
-        previous,
-        new,
-    }
+    RegistryChange::dword(CRASH_CONTROL_KEY, name, previous, new)
 }
 
-fn check(
+pub(super) fn check(
     name: &'static str,
     verdict: Verdict,
     found: String,
@@ -117,7 +111,7 @@ fn check(
         found,
         meaning: meaning.to_owned(),
         fix,
-        change: None,
+        changes: Vec::new(),
     }
 }
 
@@ -173,9 +167,11 @@ fn dump_type(dump: &DumpSettings) -> DoctorCheck {
             fix,
         ),
     };
-    let change = (report.verdict != Verdict::Ok)
-        .then(|| crash_control("CrashDumpEnabled", dump.crash_dump_enabled, AUTOMATIC_DUMP));
-    DoctorCheck { change, ..report }
+    let changes: Vec<RegistryChange> = (report.verdict != Verdict::Ok)
+        .then(|| crash_control("CrashDumpEnabled", dump.crash_dump_enabled, AUTOMATIC_DUMP))
+        .into_iter()
+        .collect();
+    DoctorCheck { changes, ..report }
 }
 
 fn always_keep(dump: &DumpSettings) -> DoctorCheck {
@@ -195,11 +191,11 @@ fn always_keep(dump: &DumpSettings) -> DoctorCheck {
     };
     let writes = dump.dump_type().writes_memory_dump();
     DoctorCheck {
-        change: Some(crash_control(
+        changes: vec![crash_control(
             "AlwaysKeepMemoryDump",
             dump.always_keep_memory_dump,
             1,
-        )),
+        )],
         ..check(
             name,
             if writes { Verdict::Warn } else { Verdict::Ok },
@@ -234,11 +230,11 @@ fn minidumps_count(dump: &DumpSettings) -> DoctorCheck {
         );
     }
     DoctorCheck {
-        change: Some(crash_control(
+        changes: vec![crash_control(
             "MinidumpsCount",
             dump.minidumps_count,
             RECOMMENDED_MINIDUMPS,
-        )),
+        )],
         ..check(
             name,
             Verdict::Warn,
@@ -253,195 +249,6 @@ fn minidumps_count(dump: &DumpSettings) -> DoctorCheck {
             )),
         )
     }
-}
-
-fn page_file(dump: &DumpSettings, machine: &MachineFacts) -> DoctorCheck {
-    let name = "Page file for the dump";
-    let kind = dump.dump_type();
-    if let Some(dedicated) = &dump.dedicated_dump_file {
-        let size = match dump.dump_file_size_mib {
-            Some(0) | None => "sized by Windows".to_owned(),
-            Some(mib) => format!("{mib} MiB"),
-        };
-        return check(
-            name,
-            Verdict::Ok,
-            format!("dedicated dump file {} ({size})", dedicated.display()),
-            "The dump is written to the dedicated dump file, so it needs no page file.",
-            None,
-        );
-    }
-    let boot: Vec<&PagingFile> = machine
-        .paging_files
-        .iter()
-        .filter(|file| file.drive() == machine.system_drive)
-        .collect();
-    let Some(file) = boot.first() else {
-        let others: Vec<&str> = machine
-            .paging_files
-            .iter()
-            .map(|file| file.path.as_str())
-            .collect();
-        let found = if others.is_empty() {
-            format!("no page file at all, none on {}", machine.system_drive)
-        } else {
-            format!(
-                "none on the boot volume {}, only {}",
-                machine.system_drive,
-                others.join(", ")
-            )
-        };
-        let needed = kind != DumpType::None;
-        return check(
-            name,
-            if needed { Verdict::Fail } else { Verdict::Ok },
-            found,
-            "Windows writes a bug check's dump through a page file on the boot volume, or a \
-             dedicated dump file, and writes none without one.",
-            needed.then(|| {
-                format!(
-                    "System Properties > Advanced > Performance Settings > Advanced > Virtual \
-                     memory: give {} a system-managed page file, then restart",
-                    machine.system_drive
-                )
-            }),
-        );
-    };
-    let size = file.size.map_or_else(
-        || "size unknown".to_owned(),
-        |size| ByteSize(size).to_string(),
-    );
-    let sizing = match file.sizing {
-        PagingFileSizing::SystemManaged => "system-managed".to_owned(),
-        PagingFileSizing::Custom {
-            initial_mib,
-            max_mib,
-        } => format!("custom, {initial_mib} to {max_mib} MiB"),
-        PagingFileSizing::Unknown => "sizing not found in PagingFiles".to_owned(),
-    };
-    let found = format!("{} ({size}, {sizing})", file.path);
-    let grow_fix = Some(format!(
-        "System Properties > Advanced > Performance Settings > Advanced > Virtual memory: set {} \
-         to system-managed, or to a custom size at least as large as the need above, then restart",
-        machine.system_drive
-    ));
-    match kind {
-        DumpType::None | DumpType::Small | DumpType::Unknown(_) => check(
-            name,
-            Verdict::Ok,
-            found,
-            "A small dump needs a page file of a few MiB on the boot volume, which this is.",
-            None,
-        ),
-        DumpType::Complete | DumpType::Active => {
-            complete_page_file(name, file, found, machine.ram_bytes, grow_fix)
-        }
-        DumpType::Kernel | DumpType::Automatic => {
-            kernel_page_file(name, kind, file, found, machine.kernel_bytes, grow_fix)
-        }
-    }
-}
-
-/// The page file check for a complete or active dump, which needs memory plus 257 MiB.
-fn complete_page_file(
-    name: &'static str,
-    file: &PagingFile,
-    found: String,
-    ram: Option<u64>,
-    fix: Option<String>,
-) -> DoctorCheck {
-    let need = ram.map(|ram| ram + COMPLETE_DUMP_EXTRA);
-    let enough = match (file.sizing, file.size, need) {
-        (PagingFileSizing::SystemManaged, _, _) => true,
-        (_, Some(size), Some(need)) => size >= need,
-        _ => false,
-    };
-    let need_text = need.map_or_else(
-        || "memory plus 257 MiB".to_owned(),
-        |need| ByteSize(need).to_string(),
-    );
-    if enough {
-        check(
-            name,
-            Verdict::Ok,
-            found,
-            &format!(
-                "A complete dump needs {need_text}; Windows sizes a system-managed page \
-                     file for it at boot when the disk has room."
-            ),
-            None,
-        )
-    } else {
-        check(
-            name,
-            Verdict::Fail,
-            found,
-            &format!(
-                "A complete dump needs a page file of {need_text}, memory plus 257 MiB, \
-                     and Windows writes none into a smaller one."
-            ),
-            fix,
-        )
-    }
-}
-
-/// The page file check for a kernel or automatic dump, whose size depends on the kernel's
-/// memory: at least its pools, which the dump holds with the rest of kernel memory.
-fn kernel_page_file(
-    name: &'static str,
-    kind: DumpType,
-    file: &PagingFile,
-    found: String,
-    kernel: Option<u64>,
-    fix: Option<String>,
-) -> DoctorCheck {
-    let (Some(size), Some(kernel)) = (file.size, kernel) else {
-        return check(
-            name,
-            Verdict::Ok,
-            found,
-            "A kernel dump needs a page file as large as the kernel's memory; its size or the \
-             kernel's couldn't be read, so this is unchecked.",
-            None,
-        );
-    };
-    let pools = ByteSize(kernel);
-    if size >= kernel.saturating_mul(2) {
-        return check(
-            name,
-            Verdict::Ok,
-            found,
-            &format!(
-                "A kernel dump needs room for the kernel's memory, whose pools hold {pools} now; \
-                 the page file has twice that or more."
-            ),
-            None,
-        );
-    }
-    let automatic = kind == DumpType::Automatic && file.sizing == PagingFileSizing::SystemManaged;
-    if size >= kernel || automatic {
-        return check(
-            name,
-            Verdict::Warn,
-            found,
-            &format!(
-                "The kernel's pools hold {pools} now and the dump holds more than the pools, so a \
-                 crash under load may not fit. An automatic dump grows a system-managed page file \
-                 only after a crash whose dump didn't fit."
-            ),
-            fix,
-        );
-    }
-    check(
-        name,
-        Verdict::Fail,
-        found,
-        &format!(
-            "The kernel's pools alone hold {pools}, more than the page file, so a kernel dump \
-             doesn't fit and Windows writes none."
-        ),
-        fix,
-    )
 }
 
 fn crash_key(keyboards: &[KeyboardCrashSettings]) -> DoctorCheck {
@@ -699,14 +506,10 @@ fn free_space(dump: &DumpSettings, machine: &MachineFacts) -> DoctorCheck {
         );
     };
     let kind = dump.dump_type();
-    let need = match kind {
-        DumpType::Complete | DumpType::Active => {
-            machine.ram_bytes.map(|ram| ram + COMPLETE_DUMP_EXTRA)
-        }
-        DumpType::Kernel | DumpType::Automatic => {
-            machine.kernel_bytes.map(|kernel| kernel.saturating_mul(2))
-        }
-        DumpType::None | DumpType::Small | DumpType::Unknown(_) => Some(1 << 20),
+    let need = if kind.writes_memory_dump() {
+        dump_room::largest_dump(machine.ram_bytes)
+    } else {
+        Some(1 << 20)
     };
     let found = format!("{} free on {drive}", ByteSize(free));
     match need {
@@ -715,8 +518,8 @@ fn free_space(dump: &DumpSettings, machine: &MachineFacts) -> DoctorCheck {
             Verdict::Warn,
             found,
             &format!(
-                "The dump may need {} there; Windows writes it from the page file at the next \
-                 boot and needs room for it.",
+                "The dump may need {} there; Windows writes it from the page file or dedicated \
+                 dump file at the next boot and needs room for it.",
                 ByteSize(need)
             ),
             Some(format!("free space on {drive}")),
